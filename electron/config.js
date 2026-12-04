@@ -4,11 +4,20 @@ const fs = require("fs");
 const path = require("path");
 const { app, safeStorage } = require("electron");
 
+const HIAGENT_DEFAULTS = {
+  apiBase: "",
+  apiKeyEnc: "",
+  userId: "paperpet-user",
+  responseMode: "streaming",
+};
+
 const DEFAULTS = {
+  provider: "openai",
   baseUrl: "https://api.deepseek.com",
   model: "deepseek-chat",
   visionModel: "",
   apiKeyEnc: "",
+  hiAgent: HIAGENT_DEFAULTS,
   temperature: 0.3,
   maxTokens: 3000,
   contextMode: "smart",
@@ -84,15 +93,28 @@ function readRaw() {
 
 let cache = null;
 
+function normalizeHiAgent(raw) {
+  const source = raw && typeof raw === "object" ? raw : {};
+  const userId = String(source.userId || HIAGENT_DEFAULTS.userId).trim().slice(0, 20);
+  return {
+    apiBase: String(source.apiBase || "").trim().replace(/\/+$/, ""),
+    apiKeyEnc: typeof source.apiKeyEnc === "string" ? source.apiKeyEnc : "",
+    userId: userId || HIAGENT_DEFAULTS.userId,
+    responseMode: source.responseMode === "blocking" ? "blocking" : "streaming",
+  };
+}
+
 function normalize(raw) {
   const source = raw && typeof raw === "object" ? raw : {};
   const windowRaw = source.window && typeof source.window === "object" ? source.window : {};
   const config = {
     ...DEFAULTS,
     ...source,
+    provider: source.provider === "hiagent" ? "hiagent" : "openai",
     baseUrl: normalizeBaseUrl(source.baseUrl),
     model: String(source.model || DEFAULTS.model).trim() || DEFAULTS.model,
     visionModel: String(source.visionModel || "").trim(),
+    hiAgent: normalizeHiAgent(source.hiAgent),
     temperature: clampNumber(source.temperature, 0, 1.5, DEFAULTS.temperature),
     maxTokens: Math.round(clampNumber(source.maxTokens, 256, 16384, DEFAULTS.maxTokens)),
     contextChars: Math.round(clampNumber(source.contextChars, 12000, 240000, DEFAULTS.contextChars)),
@@ -124,6 +146,9 @@ function load() {
   const raw = readRaw();
   cache = normalize(raw);
   cache._envKey = String(process.env.DEEPSEEK_API_KEY || process.env.PAPERPET_API_KEY || "").trim();
+  cache._envHiAgentKey = String(
+    process.env.HIAGENT_API_KEY || process.env.PAPERPET_HIAGENT_API_KEY || "",
+  ).trim();
   return cache;
 }
 
@@ -131,8 +156,12 @@ function save(patch) {
   const current = load();
   const nextRaw = { ...current, ...(patch || {}) };
   delete nextRaw._envKey;
+  delete nextRaw._envHiAgentKey;
+  if (patch && patch.hiAgent && typeof patch.hiAgent === "object") {
+    nextRaw.hiAgent = { ...(current.hiAgent || {}), ...patch.hiAgent };
+  }
   const next = normalize(nextRaw);
-  cache = { ...next, _envKey: current._envKey };
+  cache = { ...next, _envKey: current._envKey, _envHiAgentKey: current._envHiAgentKey };
   try {
     fs.mkdirSync(path.dirname(configPath()), { recursive: true });
     fs.writeFileSync(configPath(), JSON.stringify(next, null, 2), "utf8");
@@ -154,10 +183,31 @@ function setApiKey(key) {
   save({ apiKeyEnc: config.apiKeyEnc });
 }
 
+function getHiAgentKey() {
+  const config = load();
+  return decryptKey(config.hiAgent?.apiKeyEnc) || config._envHiAgentKey || "";
+}
+
+function setHiAgentKey(key) {
+
+  const value = String(key || "").trim();
+  save({ hiAgent: { apiKeyEnc: encryptKey(value) } });
+}
+
+function masked(key) {
+  return key
+    ? key.length > 10
+      ? `${key.slice(0, 4)}••••••${key.slice(-4)}`
+      : "••••••"
+    : "";
+}
+
 function publicConfig() {
   const config = load();
   const key = getApiKey();
+  const hiKey = getHiAgentKey();
   return {
+    provider: config.provider,
     baseUrl: config.baseUrl,
     model: config.model,
     visionModel: config.visionModel,
@@ -173,12 +223,21 @@ function publicConfig() {
     window: { ...config.window },
     onboardingDone: config.onboardingDone,
     hasApiKey: Boolean(key),
-    maskedKey: key
-      ? key.length > 10
-        ? `${key.slice(0, 4)}••••••${key.slice(-4)}`
-        : "••••••"
-      : "",
+    maskedKey: masked(key),
     keySource: config._envKey && !decryptKey(config.apiKeyEnc) ? "env" : config.apiKeyEnc ? "saved" : "none",
+    hiAgent: {
+      apiBase: config.hiAgent?.apiBase || "",
+      userId: config.hiAgent?.userId || HIAGENT_DEFAULTS.userId,
+      responseMode: config.hiAgent?.responseMode || HIAGENT_DEFAULTS.responseMode,
+      hasApiKey: Boolean(hiKey),
+      maskedKey: masked(hiKey),
+      keySource:
+        config._envHiAgentKey && !decryptKey(config.hiAgent?.apiKeyEnc)
+          ? "env"
+          : config.hiAgent?.apiKeyEnc
+            ? "saved"
+            : "none",
+    },
   };
 }
 
@@ -204,10 +263,13 @@ function updateWindowSize(width, height) {
 
 module.exports = {
   DEFAULTS,
+  HIAGENT_DEFAULTS,
   load,
   save,
   getApiKey,
   setApiKey,
+  getHiAgentKey,
+  setHiAgentKey,
   publicConfig,
   updateWindowPosition,
   updateWindowMode,

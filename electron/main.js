@@ -30,6 +30,8 @@ const {
   SYSTEM_PROMPT,
 } = require("./paper-context");
 const { streamChat, testConnection, listModels, LlmError } = require("./llm");
+const hiagent = require("./hiagent");
+const hiagentSessions = require("./hiagent-sessions");
 
 const APP_NAME = "纸读 PaperPet";
 const EXPANDED = { width: 410, height: 650 };
@@ -701,13 +703,140 @@ function buildConversationContext({ question, mode, includeSelection, config }) 
   };
 }
 
-async function runDemoStream({ requestId, question, mode, controller }) {
-  const answer =
-    mode === "quiz"
-      ? "**自测：VMD 的变分形式**\n\n1. 约束 $\\sum_k u_k=f$ 在建模上起什么作用？如果放松成不等式，目标函数需要怎样改？\n2. 为什么每个模态的更新可以解释成以 $\\omega_k$ 为中心的 Wiener 滤波？\n3. 若信号含 abrupt change，Assumption A1 的窄带近似会怎样失效？\n\n**参考答案**\n\n1. 它保证分解不丢信息；放松后应加一个残差惩罚 $\\lambda\\|\\sum_k u_k-f\\|_2^2$，否则问题会退化为把每个模态压到零。\n2. 频域分母 $1+2\\alpha(\\omega-\\omega_k)^2$ 是先验方差，分子是观测减去其他模态，正是 Wiener 解的形式（p.4）。\n3. 包络不再慢变，瞬时频率不再良定义，窄带假设失效，中心频率更新会变得不稳定。"
-      : "**一句话结论**：VMD 的出发点是给“模态分解”一个明确的目标函数，而不是依赖递归筛分。\n\n约束 $\\sum_k u_k=f$ 是**精确重构假设**：作者希望分解不丢失观测信息；噪声由每个模态的带宽惩罚 $\\alpha$ 控制。更新式\n\n$$u_k^{n+1}(\\omega)=\\frac{f(\\omega)-\\sum_{i\\neq k}u_i(\\omega)+\\lambda(\\omega)/2}{1+2\\alpha(\\omega-\\omega_k)^2}$$\n\n在频域里就是一个以 $\\omega_k$ 为中心的 Wiener 滤波。\n\n**容易误读**：精确重构不等于不能去噪；去噪来自窄带先验，而不是残差项。\n\n*依据：p.2 §2、p.4 §4。*";
+
+async function runHiAgentChat({
+  config,
+  apiKey,
+  paperId,
+  paperTitle,
+  query,
+  signal,
+  onDelta,
+  onReasoning,
+  onTask,
+}) {
+  const hiConfig = {
+    apiBase: config.hiAgent?.apiBase || "",
+    apiKey,
+    userId: config.hiAgent?.userId || "paperpet-user",
+    responseMode: config.hiAgent?.responseMode === "blocking" ? "blocking" : "streaming",
+  };
+  const conversationName = paperTitle ? `PaperPet · ${paperTitle}`.slice(0, 80) : "PaperPet";
+  const openConversation = async () => {
+    const created = await hiagent.createConversation({ config: hiConfig, signal, conversationName });
+    hiagentSessions.set(paperId, created.conversationId);
+    return created.conversationId;
+  };
+
+  let conversationId = hiagentSessions.get(paperId);
+  let createdHere = false;
+  if (!conversationId) {
+    conversationId = await openConversation();
+    createdHere = true;
+  }
+
+  let emitted = false;
+  const delta = (text) => {
+    emitted = true;
+    onDelta?.(text);
+  };
+  const reasoning = (text) => {
+    emitted = true;
+    onReasoning?.(text);
+  };
+
+  const run = async (id) => {
+    if (hiConfig.responseMode === "blocking") {
+      const result = await hiagent.chatBlocking({ config: hiConfig, conversationId: id, query, signal });
+      if (result.text) delta(result.text);
+      if (result.reasoning) reasoning(result.reasoning);
+      return result;
+    }
+    return hiagent.chatStream({
+      config: hiConfig,
+      conversationId: id,
+      query,
+      signal,
+      onDelta: delta,
+      onReasoning: reasoning,
+      onTask,
+    });
+  };
+
+  try {
+    return await run(conversationId);
+  } catch (error) {
+    const retryable =
+      !createdHere && !emitted && error instanceof LlmError && /^4\d\d$/.test(String(error.status || ""));
+    if (!retryable) throw error;
+    // 平台侧会话可能已经失效（过期或被删除），重建一次再重试。
+    hiagentSessions.clear(paperId);
+    conversationId = await openConversation();
+    return run(conversationId);
+  }
+}
+
+const DEMO_ANSWERS = {
+  explain: [
+    "**选段在说什么**",
+    "这句话把每个模态写成 **AM-FM 信号**：\n\n$$u_k(t)=A_k(t)\\cos\\big(\\phi_k(t)\\big)$$\n\n其中 $A_k(t)$ 是慢变包络，$\\phi_k(t)$ 是瞬时相位，瞬时频率定义为\n\n$$\\omega_k(t)=\\phi_k'(t)$$",
+    "**直觉**：把一段混音拆成几条音轨——$A_k$ 是音量旋钮，$\\omega_k$ 是音高。VMD 要找的，就是“音量变化很慢、音高也变化很慢”的那几条音轨。",
+    "**为什么重要**：只有包络和频率都慢变，模态的频谱才会集中在 $\\omega_k$ 附近，带宽惩罚 $\\alpha$ 才有意义（p.1 §1）。",
+    "*依据：p.1 §1、Assumption A1。*",
+  ].join("\n\n"),
+  derive: [
+    "**这一步的目标**",
+    "把增广拉格朗日对单个 $u_k$ 最小化。其余模态固定，问题变成二次型。",
+    "**1. 频域里的带宽项**\n\nHilbert 变换 + 频移之后，带宽惩罚在频域是乘以\n\n$$1+2\\alpha(\\omega-\\omega_k)^2$$",
+    "**2. 对 $u_k$ 配方**\n\n$$u_k^{n+1}(\\omega)=\\frac{f(\\omega)-\\sum_{i\\neq k}u_i(\\omega)+\\lambda(\\omega)/2}{1+2\\alpha(\\omega-\\omega_k)^2}$$",
+    "**3. 读法**\n\n分子是“观测减去其他模态”，分母是先验精度——这正是以 $\\omega_k$ 为中心的 Wiener 滤波（p.4 §4）。",
+    "*依据：p.3 §3、Appendix A。*",
+  ].join("\n\n"),
+  symbol: [
+    "**记号表（这篇论文）**",
+    "| 记号 | 含义 | 出处 |\n|---|---|---|\n| $u_k(t)$ | 第 $k$ 个模态（AM-FM 信号） | p.1 §1 |\n| $\\omega_k$ | 模态中心频率，ADMM 中迭代更新 | p.2 §2 |\n| $\\alpha$ | 带宽惩罚系数，越大越窄带 | p.2 §2 |\n| $\\lambda$ | 拉格朗日乘子，对偶上升更新 | p.3 §3 |\n| $\\delta(t)+\\frac{j}{\\pi t}$ | 解析信号核（Hilbert） | p.2 §2 |",
+    "**最容易混的两个**：$\\omega_k$ 是中心频率（每个模态一个），$\\alpha$ 是全局超参数，不随 $k$ 变。",
+    "*依据：p.2 §2、p.3 §3。*",
+  ].join("\n\n"),
+  intuition: [
+    "**先别急着看公式**",
+    "想象你在派对上录了一段声音：有人说话、有人放音乐、还有空调底噪。你想把三条“音轨”分开。",
+    "- **说话**：音量忽大忽小，但音高相对稳定 → 包络慢变、中心频率明确；\n- **音乐**：音高在旋律上变化，但每个音持续一小段；\n- **空调**：能量铺满整个频段，没有中心频率。",
+    "**VMD 的假设**就是：每条音轨在自己的中心频率附近“窄窄一条”，而且音量和音高都变化得足够慢。",
+    "**于是算法做的事**：先猜 $K$ 个中心频率，然后把信号里“离中心频率近”的成分分给对应模态，再更新中心频率，反复几轮（p.3 §3）。",
+    "*依据：p.1 §1、p.3 §3。*",
+  ].join("\n\n"),
+  summary: [
+    "**本节总结（§2 变分形式）**",
+    "1. 模态定义为 AM-FM 信号 $u_k(t)=A_k(t)\\cos(\\phi_k(t))$，带宽用解析信号的频移能量度量。\n2. 分解写成约束变分问题：最小化总带宽，约束 $\\sum_k u_k=f$。\n3. 约束用二次罚 + 拉格朗日乘子转成无约束鞍点问题，交给 ADMM。\n4. 每次迭代的模态更新是频域 Wiener 滤波，中心频率按功率谱加权平均更新。",
+    "**一句话**：VMD 把“分解”从算法流程变成了一个有目标函数、有收敛判据的优化问题。",
+    "*依据：p.2 §2–p.4 §4。*",
+  ].join("\n\n"),
+  image: [
+    "**图中公式转写**",
+    "$$\\sum_{k=1}^{K} u_k(t)=f(t)$$",
+    "**逐项读**",
+    "- $u_k(t)$：第 $k$ 个模态，也就是一条 AM-FM 分量；\n- $f(t)$：观测到的原始信号；\n- 求和取等号：所有模态叠起来，必须精确还原 $f$。",
+    "**它在建模里起什么作用**：这是 VMD 的**精确重构约束**。它保证分解不丢信息，把“分解”写成一个约束优化问题；噪声不靠残差项处理，而是由带宽惩罚 $\\alpha$ 抑制（p.2 §2、p.4 §4）。",
+    "**容易误读**：约束取等号 $\\neq$ 不能去噪。去噪来自每个模态的窄带先验，而不是允许残差。",
+  ].join("\n\n"),
+  quiz: [
+    "**自测：VMD 的变分形式**",
+    "1. 约束 $\\sum_k u_k=f$ 在建模上起什么作用？如果放松成不等式，目标函数需要怎样改？\n2. 为什么每个模态的更新可以解释成以 $\\omega_k$ 为中心的 Wiener 滤波？\n3. 若信号含 abrupt change，Assumption A1 的窄带近似会怎样失效？",
+    "**参考答案**",
+    "1. 它保证分解不丢信息；放松后应加一个残差惩罚 $\\lambda\\|\\sum_k u_k-f\\|_2^2$，否则问题会退化为把每个模态压到零。\n2. 频域分母 $1+2\\alpha(\\omega-\\omega_k)^2$ 是先验方差，分子是观测减去其他模态，正是 Wiener 解的形式（p.4）。\n3. 包络不再慢变，瞬时频率不再良定义，窄带假设失效，中心频率更新会变得不稳定。",
+  ].join("\n\n"),
+  general:
+    "**一句话结论**：VMD 的出发点是给“模态分解”一个明确的目标函数，而不是依赖递归筛分。\n\n约束 $\\sum_k u_k=f$ 是**精确重构假设**：作者希望分解不丢失观测信息；噪声由每个模态的带宽惩罚 $\\alpha$ 控制。更新式\n\n$$u_k^{n+1}(\\omega)=\\frac{f(\\omega)-\\sum_{i\\neq k}u_i(\\omega)+\\lambda(\\omega)/2}{1+2\\alpha(\\omega-\\omega_k)^2}$$\n\n在频域里就是一个以 $\\omega_k$ 为中心的 Wiener 滤波。\n\n**容易误读**：精确重构不等于不能去噪；去噪来自窄带先验，而不是残差项。\n\n*依据：p.2 §2、p.4 §4。*",
+};
+
+async function runDemoStream({ requestId, question, mode, controller, hasImage }) {
+  const answer = hasImage
+    ? DEMO_ANSWERS.image
+    : DEMO_ANSWERS[mode] || DEMO_ANSWERS.general;
   const chunks = answer.match(/[\s\S]{1,14}/g) || [answer];
   let text = "";
+  await new Promise((resolve) => setTimeout(resolve, 700));
   for (const chunk of chunks) {
     if (controller.signal.aborted) break;
     text += chunk;
@@ -904,13 +1033,17 @@ function registerIpc() {
   });
 
   ipcMain.handle("chat:clear", (event, paperId) => {
-    history.clear(paperId || getPaperId());
+    const target = paperId || getPaperId();
+    history.clear(target);
+    // 同时丢掉 HiAgent 会话映射，否则平台侧仍记得这篇论文的上下文。
+    hiagentSessions.clear(target);
     return true;
   });
 
   ipcMain.handle("chat:send", async (event, payload = {}) => {
     const config = configStore.load();
-    const apiKey = configStore.getApiKey();
+    const provider = config.provider === "hiagent" ? "hiagent" : "openai";
+    const apiKey = provider === "hiagent" ? configStore.getHiAgentKey() : configStore.getApiKey();
     const question = String(payload.question || "").trim();
     const mode = String(payload.mode || "general");
     if (!question) throw new Error("问题不能为空");
@@ -921,7 +1054,11 @@ function registerIpc() {
 
     if (!isDemo && !apiKey) {
       activeRequests.delete(requestId);
-      throw new Error("还没有配置 API Key。点右上角设置，填入 DeepSeek（或任意 OpenAI 兼容接口）的 Key。");
+      throw new Error(
+        provider === "hiagent"
+          ? "还没有配置 HiAgent Apikey。点右上角设置，选择 HiAgent 智能体，填入 API 地址、Apikey 和 UserID。"
+          : "还没有配置 API Key。点右上角设置，填入 DeepSeek（或任意 OpenAI 兼容接口）的 Key。",
+      );
     }
 
     const built = buildConversationContext({
@@ -935,7 +1072,11 @@ function registerIpc() {
       image = prepareImage(payload.image, payload.imagePreview || "");
     }
     const visionModel = config.visionModel || config.model;
-    if (image) {
+    if (image && provider === "hiagent") {
+      // HiAgent 的多模态要走 QueryExtends.Files（需先上传 OBS），当前版本不接入，
+      // 因此保留文本上下文、丢弃图片，并在下面明确提示用户，避免静默丢图。
+      image = null;
+    } else if (image) {
       const last = built.messages[built.messages.length - 1];
       const instruction =
         "\n\n<user_screenshot>\n用户随问题附上了一张 PDF 截图，可能是公式、定理或推导片段。请先逐字转写图中内容；公式用 LaTeX，并标注看不清的地方，然后再解释。\n</user_screenshot>";
@@ -944,6 +1085,10 @@ function registerIpc() {
         { type: "image_url", image_url: { url: image.dataUrl, detail: "high" } },
       ];
     }
+    const hiAgentQuery =
+      provider === "hiagent" && !isDemo
+        ? hiagent.buildQuery(built.messages, config.contextChars)
+        : "";
     const meta = {
       ...built.meta,
       paperTitle: built.paper?.title || "",
@@ -953,7 +1098,9 @@ function registerIpc() {
       selectionIncluded: Boolean(built.selection),
       selectionPage: built.selection?.pageLabel || built.meta.selectionPage || null,
       contextMode: config.contextMode,
-      model: image ? visionModel : config.model,
+      provider,
+      hiAgentQueryChars: hiAgentQuery.length,
+      model: provider === "hiagent" ? "HiAgent 智能体" : image ? visionModel : config.model,
       hasImage: Boolean(image),
       imageWidth: image?.width || 0,
       imageHeight: image?.height || 0,
@@ -964,21 +1111,46 @@ function registerIpc() {
     let streamedReasoning = "";
 
     try {
+      if (provider === "hiagent" && payload.image) {
+        throw new LlmError("HiAgent 模式暂不支持截图输入，请切换到 OpenAI 兼容模型后再试。", {
+          code: "unsupported",
+        });
+      }
+      const onDelta = (delta) => {
+        streamedText += delta;
+        send("chat:delta", { requestId, delta });
+      };
+      const onReasoning = (delta) => {
+        streamedReasoning += delta;
+        send("chat:reasoning", { requestId, delta });
+      };
       const result = isDemo
-        ? await runDemoStream({ requestId, question, mode, controller })
-        : await streamChat({
-            config: { ...config, apiKey, model: image ? visionModel : config.model },
-            messages: built.messages,
-            signal: controller.signal,
-            onDelta: (delta) => {
-              streamedText += delta;
-              send("chat:delta", { requestId, delta });
-            },
-            onReasoning: (delta) => {
-              streamedReasoning += delta;
-              send("chat:reasoning", { requestId, delta });
-            },
-          });
+        ? await runDemoStream({ requestId, question, mode, controller, hasImage: Boolean(image) })
+        : provider === "hiagent"
+          ? await runHiAgentChat({
+              config,
+              apiKey,
+              paperId: built.paperId,
+              paperTitle: built.paper?.title || "",
+              query: hiAgentQuery,
+              signal: controller.signal,
+              onDelta,
+              onReasoning,
+              onTask: (taskId) => {
+                controller.paperpetStop = () => {
+                  hiagent
+                    .stopMessage({ config: { ...config.hiAgent, apiKey }, taskId })
+                    .catch(() => {});
+                };
+              },
+            })
+          : await streamChat({
+              config: { ...config, apiKey, model: image ? visionModel : config.model },
+              messages: built.messages,
+              signal: controller.signal,
+              onDelta,
+              onReasoning,
+            });
 
       const durationMs = Date.now() - started;
       meta.durationMs = durationMs;
@@ -1060,13 +1232,18 @@ function registerIpc() {
 
   ipcMain.handle("chat:abort", (event, requestId) => {
     const controller = activeRequests.get(requestId);
-    if (controller) controller.abort();
-    return Boolean(controller);
+    if (!controller) return false;
+    try {
+      controller.paperpetStop?.();
+    } catch (error) {}
+    controller.abort();
+    return true;
   });
 
   ipcMain.handle("config:save", (event, patch = {}) => {
     const previous = configStore.load();
     const allowed = [
+      "provider",
       "baseUrl",
       "model",
       "visionModel",
@@ -1089,6 +1266,18 @@ function registerIpc() {
       configStore.setApiKey(patch.apiKey);
     }
     if (patch.clearKey === true) configStore.setApiKey("");
+    if (patch.hiAgent && typeof patch.hiAgent === "object") {
+      const incoming = patch.hiAgent;
+      const cleanHiAgent = {};
+      if (typeof incoming.apiBase === "string") cleanHiAgent.apiBase = incoming.apiBase;
+      if (typeof incoming.userId === "string") cleanHiAgent.userId = incoming.userId;
+      if (typeof incoming.responseMode === "string") cleanHiAgent.responseMode = incoming.responseMode;
+      if (typeof incoming.apiKey === "string" && incoming.apiKey.trim()) {
+        configStore.setHiAgentKey(incoming.apiKey);
+      }
+      if (incoming.clearKey === true) configStore.setHiAgentKey("");
+      clean.hiAgent = cleanHiAgent;
+    }
     const saved = configStore.save(clean);
     currentConfig = saved;
     applyConfigSideEffects(previous);
@@ -1097,6 +1286,16 @@ function registerIpc() {
 
   ipcMain.handle("config:test", async (event, payload = {}) => {
     const saved = configStore.load();
+    const provider = payload.provider || saved.provider;
+    if (provider === "hiagent") {
+      const incoming = payload.hiAgent && typeof payload.hiAgent === "object" ? payload.hiAgent : {};
+      const apiBase = String(incoming.apiBase ?? saved.hiAgent?.apiBase ?? "").trim();
+      const userId = String(incoming.userId ?? saved.hiAgent?.userId ?? "paperpet-user").trim();
+      const apiKey = String(incoming.apiKey || "").trim() || configStore.getHiAgentKey();
+      if (!apiBase) return { ok: false, error: "请先填写 HiAgent API 地址" };
+      if (!apiKey) return { ok: false, error: "请先填写 HiAgent Apikey" };
+      return hiagent.testConnection({ config: { apiBase, userId, apiKey } });
+    }
     const apiKey = String(payload.apiKey || "").trim() || configStore.getApiKey();
     if (!apiKey) return { ok: false, error: "请先填写 API Key" };
     return testConnection({
@@ -1110,6 +1309,13 @@ function registerIpc() {
 
   ipcMain.handle("config:models", async (event, payload = {}) => {
     const saved = configStore.load();
+    const provider = payload.provider || saved.provider;
+    if (provider === "hiagent") {
+      return {
+        ok: false,
+        error: "HiAgent 智能体不支持拉取模型列表，模型与提示词都在平台内配置",
+      };
+    }
     const apiKey = String(payload.apiKey || "").trim() || configStore.getApiKey();
     if (!apiKey) return { ok: false, error: "请先填写 API Key" };
     try {

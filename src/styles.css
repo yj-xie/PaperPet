@@ -2253,6 +2253,10 @@ kbd {
   margin-bottom: 5px;
 }
 
+#providerMode {
+  grid-template-columns: repeat(2, 1fr);
+}
+
 .seg-btn {
   border: 1px solid var(--line);
   border-radius: 10px;

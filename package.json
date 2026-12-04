@@ -32,8 +32,9 @@
     "build:plugin": "node scripts/build-plugin.mjs",
     "package": "node scripts/package.mjs",
     "build:installer": "python installer/build_installer.py",
-    "test": "node --test test/context.test.js test/exporter.test.js",
-    "test:context": "node --test test/context.test.js"
+    "test": "node --test test/context.test.js test/exporter.test.js test/hiagent.test.js",
+    "test:context": "node --test test/context.test.js",
+    "test:hiagent": "node --test test/hiagent.test.js"
   },
   "engines": {
     "node": ">=20"

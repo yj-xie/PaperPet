@@ -51,6 +51,11 @@
     cfgApiKey: $("cfgApiKey"),
     cfgModel: $("cfgModel"),
     cfgVisionModel: $("cfgVisionModel"),
+    cfgHiAgentBase: $("cfgHiAgentBase"),
+    cfgHiAgentKey: $("cfgHiAgentKey"),
+    cfgHiAgentUserId: $("cfgHiAgentUserId"),
+    openaiFields: $("openaiFields"),
+    hiagentFields: $("hiagentFields"),
     cfgContextChars: $("cfgContextChars"),
     cfgShowReasoning: $("cfgShowReasoning"),
     cfgAlwaysOnTop: $("cfgAlwaysOnTop"),
@@ -66,6 +71,7 @@
     btnTest: $("btnTest"),
     btnModels: $("btnModels"),
     btnRevealKey: $("btnRevealKey"),
+    btnRevealHiAgentKey: $("btnRevealHiAgentKey"),
     btnGetKey: $("btnGetKey"),
     btnInstallPlugin: $("btnInstallPlugin"),
     btnRevealPlugin: $("btnRevealPlugin"),
@@ -472,6 +478,13 @@
     els.chatList.appendChild(grid);
   }
 
+  function hasActiveKey(config = state.config) {
+    if (!config) return false;
+    return config.provider === "hiagent"
+      ? Boolean(config.hiAgent?.hasApiKey)
+      : Boolean(config.hasApiKey);
+  }
+
   function makeWelcomeMessage() {
     const paper = currentPaper();
     const config = state.config || {};
@@ -481,8 +494,11 @@
         "这里是**演示模式**：我已经接上了《Variational Mode Decomposition》的全文、页码和高亮。\n\n选中正文或公式后直接问我，也可以点下面的快捷按钮。";
     } else if (paper) {
       content = `我在。你正在读《${paper.title || "这篇论文"}》，PDF 全文和页码都已经接上了。\n\n选中正文或公式后直接问我，或者从下面挑一个开始。\n\n如果公式被抽丢了，按 **Win+Shift+S** 截图，回到这里按 **Ctrl+V**。`;
-      if (!config.hasApiKey) {
-        content += "\n\n还差一步：点右上角设置，填入 API Key，我们就能开始。";
+      if (!hasActiveKey(config)) {
+        content +=
+          config.provider === "hiagent"
+            ? "\n\n还差一步：点右上角设置，选择 HiAgent 智能体并填入 API 地址、Apikey 和 UserID，我们就能开始。"
+            : "\n\n还差一步：点右上角设置，填入 API Key，我们就能开始。";
       }
     } else if (state.bridge?.installed && state.bridge?.connected) {
       content =
@@ -514,10 +530,13 @@
     let text = "";
     let action = "";
     let actionLabel = "";
-    if (!config.hasApiKey) {
+    if (!hasActiveKey(config)) {
       key = "no-key";
-      title = "还差一个 API Key";
-      text = "支持 DeepSeek 或任意 OpenAI 兼容接口。Key 只加密保存在本机。";
+      title = config.provider === "hiagent" ? "还差一个 Apikey" : "还差一个 API Key";
+      text =
+        config.provider === "hiagent"
+          ? "在设置里选择 HiAgent 智能体，填入 API 地址、Apikey 和 UserID。密钥只加密保存在本机。"
+          : "支持 DeepSeek 或任意 OpenAI 兼容接口。Key 只加密保存在本机。";
       action = "settings";
       actionLabel = "去配置";
     } else if (bridge && !bridge.installed) {
@@ -1124,9 +1143,14 @@
     let text = String(question || "").trim();
     if (!text && image) text = "请先转写这张截图里的公式，再解释它在论文里的作用。";
     if (!text) return;
-    if (!state.demo && !state.config?.hasApiKey) {
+    if (!state.demo && !hasActiveKey()) {
       openSettings("key");
-      toast("先填一个 API Key，我们才能开始", 3000);
+      toast(
+        state.config?.provider === "hiagent"
+          ? "先填 HiAgent 的 Apikey，我们才能开始"
+          : "先填一个 API Key，我们才能开始",
+        3000,
+      );
       return;
     }
     if (
@@ -1286,6 +1310,9 @@
 
   function fillSettings() {
     const config = state.config || {};
+    const hiAgent = config.hiAgent || {};
+    const provider = config.provider === "hiagent" ? "hiagent" : "openai";
+    setProvider(provider);
     els.cfgBaseUrl.value = config.baseUrl || "https://api.deepseek.com";
     els.cfgModel.value = config.model || "deepseek-chat";
     els.cfgVisionModel.value = config.visionModel || "";
@@ -1295,19 +1322,35 @@
     els.cfgApiKey.placeholder = config.hasApiKey
       ? `已保存 ${config.maskedKey || "••••••"}`
       : "sk-…（只保存在本机）";
+    els.cfgHiAgentBase.value = hiAgent.apiBase || "";
+    els.cfgHiAgentKey.value = "";
+    els.cfgHiAgentKey.type = "password";
+    els.btnRevealHiAgentKey.textContent = "显示";
+    els.cfgHiAgentKey.placeholder = hiAgent.hasApiKey
+      ? `已保存 ${hiAgent.maskedKey || "••••••"}`
+      : "智能体 API 访问密钥（只保存在本机）";
+    els.cfgHiAgentUserId.value = hiAgent.userId || "paperpet-user";
     els.cfgContextChars.value = String(config.contextChars || 60000);
     els.cfgShowReasoning.checked = Boolean(config.showReasoning);
     els.cfgAlwaysOnTop.checked = Boolean(config.alwaysOnTop);
     els.cfgAutoLaunch.checked = Boolean(config.autoLaunch);
     els.cfgTheme.value = config.theme || "system";
     els.cfgShortcut.textContent = prettifyShortcut(config.globalShortcut || "CommandOrControl+Alt+P");
-    els.keyState.textContent = config.hasApiKey
-      ? config.keySource === "env"
+    const activeKey = provider === "hiagent" ? hiAgent : config;
+    els.keyState.textContent = activeKey.hasApiKey
+      ? activeKey.keySource === "env"
         ? "环境变量"
         : "已配置"
       : "未配置";
-    els.keyState.className = `setting-badge ${config.hasApiKey ? "ok" : ""}`.trim();
-    els.testResult.textContent = config.hasApiKey ? "已保存 Key，可重新测试" : "填好 Key 后测一下";
+    els.keyState.className = `setting-badge ${activeKey.hasApiKey ? "ok" : ""}`.trim();
+    els.testResult.textContent =
+      provider === "hiagent"
+        ? activeKey.hasApiKey
+          ? "已保存 Apikey，可建会话测试"
+          : "填好 Apikey 后建会话测试"
+        : activeKey.hasApiKey
+          ? "已保存 Key，可重新测试"
+          : "填好 Key 后测一下";
     els.testResult.className = "test-result";
     els.keyHint.textContent =
       config.keySource === "env"
@@ -1337,6 +1380,44 @@
     });
   }
 
+  function setProvider(value) {
+    const provider = value === "hiagent" ? "hiagent" : "openai";
+    document.querySelectorAll("#providerMode .seg-btn").forEach((button) => {
+      button.classList.toggle("active", button.dataset.value === provider);
+    });
+    toggleProviderFields(provider);
+    return provider;
+  }
+
+  function providerValue() {
+    return document.querySelector("#providerMode .seg-btn.active")?.dataset.value === "hiagent"
+      ? "hiagent"
+      : "openai";
+  }
+
+  function toggleProviderFields(provider = providerValue()) {
+    const isHiAgent = provider === "hiagent";
+    els.openaiFields.hidden = isHiAgent;
+    els.hiagentFields.hidden = !isHiAgent;
+    const active = isHiAgent ? state.config?.hiAgent : state.config;
+    els.keyState.textContent = active?.hasApiKey
+      ? active.keySource === "env"
+        ? "环境变量"
+        : "已配置"
+      : "未配置";
+    els.keyState.className = `setting-badge ${active?.hasApiKey ? "ok" : ""}`.trim();
+    const hasHiKey = Boolean(state.config?.hiAgent?.hasApiKey);
+    const hasKey = Boolean(state.config?.hasApiKey);
+    els.testResult.textContent = isHiAgent
+      ? hasHiKey
+        ? "已保存 Apikey，可建会话测试"
+        : "填好 Apikey 后建会话测试"
+      : hasKey
+        ? "已保存 Key，可重新测试"
+        : "填好 Key 后测一下";
+    els.testResult.className = "test-result";
+  }
+
   function openSettings(focus) {
     state.settingsOpen = true;
     els.settings.hidden = false;
@@ -1359,10 +1440,17 @@
 
   async function saveSettings() {
     const apiKey = els.cfgApiKey.value.trim();
+    const hiAgentKey = els.cfgHiAgentKey.value.trim();
+    const provider = providerValue();
     const patch = {
+      provider,
       baseUrl: els.cfgBaseUrl.value.trim(),
       model: els.cfgModel.value.trim(),
       visionModel: els.cfgVisionModel.value.trim(),
+      hiAgent: {
+        apiBase: els.cfgHiAgentBase.value.trim(),
+        userId: els.cfgHiAgentUserId.value.trim() || "paperpet-user",
+      },
       contextChars: Number(els.cfgContextChars.value),
       showReasoning: els.cfgShowReasoning.checked,
       alwaysOnTop: els.cfgAlwaysOnTop.checked,
@@ -1373,6 +1461,7 @@
       onboardingDone: true,
     };
     if (apiKey) patch.apiKey = apiKey;
+    if (hiAgentKey) patch.hiAgent.apiKey = hiAgentKey;
     if (!patch.baseUrl) patch.baseUrl = "https://api.deepseek.com";
     if (!patch.model) patch.model = "deepseek-chat";
     try {
@@ -1398,14 +1487,30 @@
     els.btnTest.disabled = true;
     els.testResult.textContent = "正在连接…";
     els.testResult.className = "test-result";
+    const provider = providerValue();
     try {
-      const result = await api.testConnection({
-        baseUrl: els.cfgBaseUrl.value.trim(),
-        model: els.cfgModel.value.trim(),
-        apiKey: els.cfgApiKey.value.trim(),
-      });
+      const result = await api.testConnection(
+        provider === "hiagent"
+          ? {
+              provider,
+              hiAgent: {
+                apiBase: els.cfgHiAgentBase.value.trim(),
+                userId: els.cfgHiAgentUserId.value.trim(),
+                apiKey: els.cfgHiAgentKey.value.trim(),
+              },
+            }
+          : {
+              provider,
+              baseUrl: els.cfgBaseUrl.value.trim(),
+              model: els.cfgModel.value.trim(),
+              apiKey: els.cfgApiKey.value.trim(),
+            },
+      );
       if (result.ok) {
-        els.testResult.textContent = `连接正常 · ${result.latencyMs} ms${result.model ? ` · ${result.model}` : ""}`;
+        els.testResult.textContent =
+          provider === "hiagent"
+            ? `会话创建成功 · ${result.latencyMs} ms`
+            : `连接正常 · ${result.latencyMs} ms${result.model ? ` · ${result.model}` : ""}`;
         els.testResult.className = "test-result ok";
         if (result.models?.length) fillModelList(result.models);
       } else {
@@ -1422,9 +1527,15 @@
   }
 
   async function loadModels() {
+    const provider = providerValue();
+    if (provider === "hiagent") {
+      toast("HiAgent 智能体没有模型列表，模型和提示词在平台内配置", 3200);
+      return;
+    }
     els.btnModels.disabled = true;
     try {
       const result = await api.listModels({
+        provider,
         baseUrl: els.cfgBaseUrl.value.trim(),
         model: els.cfgModel.value.trim(),
         apiKey: els.cfgApiKey.value.trim(),
@@ -1503,6 +1614,14 @@
       const isPassword = els.cfgApiKey.type === "password";
       els.cfgApiKey.type = isPassword ? "text" : "password";
       els.btnRevealKey.textContent = isPassword ? "隐藏" : "显示";
+    });
+    els.btnRevealHiAgentKey.addEventListener("click", () => {
+      const isPassword = els.cfgHiAgentKey.type === "password";
+      els.cfgHiAgentKey.type = isPassword ? "text" : "password";
+      els.btnRevealHiAgentKey.textContent = isPassword ? "隐藏" : "显示";
+    });
+    document.querySelectorAll("#providerMode .seg-btn").forEach((button) => {
+      button.addEventListener("click", () => setProvider(button.dataset.value));
     });
     els.btnGetKey.addEventListener("click", () => {
       api.openExternal("https://platform.deepseek.com/api_keys");

@@ -302,32 +302,65 @@
         <div class="settings-scroll">
           <section class="setting-group">
             <div class="setting-title"><span>模型连接</span><span id="keyState" class="setting-badge">未配置</span></div>
-            <label class="field">
-              <span>Base URL</span>
-              <input id="cfgBaseUrl" type="text" spellcheck="false" placeholder="https://api.deepseek.com" />
-            </label>
-            <label class="field">
-              <span>API Key</span>
-              <div class="key-row">
-                <input id="cfgApiKey" type="password" spellcheck="false" placeholder="sk-…（只保存在本机）" />
-                <button id="btnRevealKey" class="field-btn" type="button">显示</button>
-              </div>
-              <small id="keyHint">使用系统级加密保存（Windows DPAPI）。也可设置环境变量 DEEPSEEK_API_KEY。</small>
-              <button id="btnGetKey" class="key-link" type="button">没有 Key？去 DeepSeek 申请 →</button>
-            </label>
-            <label class="field">
-              <span>模型</span>
-              <div class="model-row">
-                <input id="cfgModel" type="text" spellcheck="false" list="modelList" placeholder="deepseek-chat" />
-                <button id="btnModels" class="field-btn" type="button">拉取</button>
-              </div>
-              <datalist id="modelList"></datalist>
-            </label>
-            <label class="field">
-              <span>截图 / 图片理解模型</span>
-              <input id="cfgVisionModel" type="text" spellcheck="false" list="modelList" placeholder="留空则使用上面的模型（需支持图片输入）" />
-              <small>截图解读需要支持 vision 的模型；例如 deepseek-flash、gpt-4o 或你网关里的视觉模型。</small>
-            </label>
+            <div class="segmented" id="providerMode">
+              <button data-value="openai" class="seg-btn">
+                <b>OpenAI 兼容</b><span>DeepSeek / 任意兼容接口</span>
+              </button>
+              <button data-value="hiagent" class="seg-btn">
+                <b>HiAgent 智能体</b><span>平台发布的应用 API</span>
+              </button>
+            </div>
+            <div id="openaiFields">
+              <label class="field">
+                <span>Base URL</span>
+                <input id="cfgBaseUrl" type="text" spellcheck="false" placeholder="https://api.deepseek.com" />
+              </label>
+              <label class="field">
+                <span>API Key</span>
+                <div class="key-row">
+                  <input id="cfgApiKey" type="password" spellcheck="false" placeholder="sk-…（只保存在本机）" />
+                  <button id="btnRevealKey" class="field-btn" type="button">显示</button>
+                </div>
+                <small id="keyHint">使用系统级加密保存（Windows DPAPI）。也可设置环境变量 DEEPSEEK_API_KEY。</small>
+                <button id="btnGetKey" class="key-link" type="button">没有 Key？去 DeepSeek 申请 →</button>
+              </label>
+              <label class="field">
+                <span>模型</span>
+                <div class="model-row">
+                  <input id="cfgModel" type="text" spellcheck="false" list="modelList" placeholder="deepseek-chat" />
+                  <button id="btnModels" class="field-btn" type="button">拉取</button>
+                </div>
+                <datalist id="modelList"></datalist>
+              </label>
+              <label class="field">
+                <span>截图 / 图片理解模型</span>
+                <input id="cfgVisionModel" type="text" spellcheck="false" list="modelList" placeholder="留空则使用上面的模型（需支持图片输入）" />
+                <small>截图解读需要支持 vision 的模型；例如 deepseek-flash、gpt-4o 或你网关里的视觉模型。</small>
+              </label>
+            </div>
+            <div id="hiagentFields" hidden>
+              <label class="field">
+                <span>API 地址</span>
+                <input id="cfgHiAgentBase" type="text" spellcheck="false" placeholder="http://192.168.1.10:8080" />
+                <small>填智能体预览页右侧的调用 URL（apiurl），程序会自动补 /api/proxy/api/v1。</small>
+              </label>
+              <label class="field">
+                <span>Apikey</span>
+                <div class="key-row">
+                  <input id="cfgHiAgentKey" type="password" spellcheck="false" placeholder="智能体 API 访问密钥（只保存在本机）" />
+                  <button id="btnRevealHiAgentKey" class="field-btn" type="button">显示</button>
+                </div>
+                <small>在智能体预览页打开“API 访问”后获取，与 OpenAI 的 Key 分开加密保存。</small>
+              </label>
+              <label class="field">
+                <span>UserID</span>
+                <input id="cfgHiAgentUserId" type="text" spellcheck="false" maxlength="20" placeholder="paperpet-user" />
+                <small>1-20 个字符，应用内唯一，用于平台侧区分终端用户。</small>
+              </label>
+              <p class="setting-copy">
+                HiAgent 模式下，论文上下文由纸读拼进本轮 Query 发送；智能体的角色提示词、知识库和模型请在平台内配置。截图输入暂不支持。
+              </p>
+            </div>
             <div class="test-row">
               <button id="btnTest" class="ghost-btn">测试连接</button>
               <span id="testResult" class="test-result">填好 Key 后测一下</span>

@@ -1026,7 +1026,10 @@
     state.bridge = bridge;
     const nextKey = paperKey(bridge);
     if (!options.initial && wasPaperKey && nextKey && wasPaperKey !== nextKey) {
-      // paper:changed will load the conversation; keep the UI responsive here.
+      // 切论文时清空选段 UI 状态，避免旧论文的“已忽略”状态串到新论文。
+      state.selectionKey = "";
+      state.selectionDismissedKey = "";
+      state.includeSelection = true;
     }
     state.paper = currentPaper();
     if (!nextKey && options.initial) {

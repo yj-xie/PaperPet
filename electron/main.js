@@ -27,6 +27,7 @@ const {
   splitPages,
   detectHeadings,
   buildMessages,
+  usableSelection,
   SYSTEM_PROMPT,
 } = require("./paper-context");
 const { streamChat, testConnection, listModels, LlmError } = require("./llm");
@@ -672,8 +673,12 @@ function buildConversationContext({ question, mode, includeSelection, config }) 
   const pageCount = data?.attachment?.pageCount || 0;
   const pages = splitPages(fullText, pageCount);
   const headings = detectHeadings(pages);
-  const selection = includeSelection === false ? null : data?.selection || null;
   const page = Number(data?.reader?.page) || 0;
+  const selectionGate =
+    includeSelection === false
+      ? { selection: null, dropped: null }
+      : usableSelection(data?.selection || null, { attachment: data?.attachment, page });
+  const selection = selectionGate.selection;
   const paperId = isDemo ? DEMO_PAPER_ID : getPaperId();
   const saved = isDemo
     ? { messages: DEMO_MESSAGES.slice(0, -1).map(({ role, content }) => ({ role, content })) }
@@ -694,6 +699,7 @@ function buildConversationContext({ question, mode, includeSelection, config }) 
   });
   return {
     ...built,
+    meta: { ...built.meta, selectionDropped: selectionGate.dropped },
     paper,
     paperId,
     pages: pages.length,

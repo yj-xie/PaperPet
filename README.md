@@ -27,7 +27,7 @@ PaperPet turns that into a compact context window and sends it to DeepSeek or an
 ## Features
 
 - **Knows your current paper.** Switch PDFs in Zotero and the pet follows. Title, authors, year, venue, page count, and highlights are shown on the paper card.
-- **Selection-aware questions.** Double-click or drag-select text in the PDF; a `p.X selection` chip appears. The selection, current page, and nearby passages are automatically attached.
+- **Selection-aware questions.** Double-click or drag-select text in the PDF; a `p.X selection` chip appears. The exact selection is sent as `<selected_text exact="true">`; the surrounding ±2500-character window is sent separately as `<selection_context>` so the model cannot mistake context for the selection. A selection from another PDF attachment, or a stale selection after the reader has left its page, is dropped.
 - **Retrieval over the whole paper.** The extracted text is split by page, section headings are detected (Roman/numbered/lettered), and a BM25 index finds the most relevant passages. Chinese questions are expanded with English terminology (e.g. 约束 → constraint, 残差 → residual).
 - **Screenshot OCR for formulas.** Press `Win+Shift+S`, then `Ctrl+V` in PaperPet (or click the image button / **Explain screenshot** chip). The image is previewed and sent to a vision model, which first transcribes the formula to LaTeX and then explains it. This is the fallback for PDFs whose math glyphs have no usable Unicode mapping.
 - **Intuition first for complex math.** For multi-sum/integral/expectation/norm/constrained-optimization formulas, the assistant starts with a short everyday analogy or low-dimensional example before the formal derivation. You do not have to ask "give me an example" every time.
@@ -117,6 +117,7 @@ Screenshot image data is not exported, to keep the file compact; a turn that had
 |---|---|
 | Context mode | **Smart** (metadata + abstract + section map + current page + selection + BM25 passages), **Full text**, or **Selection only** |
 | Context budget | 24k / 60k / 120k / 240k characters |
+| Selection freshness | A selection is dropped when it belongs to a different PDF attachment, or when it is older than 30 minutes and the reader has left its page |
 | Show reasoning | Expand `reasoning_content` from reasoning models |
 | Vision model | Separate model for screenshots; blank = use the main model |
 | Always on top | Keep the pet above Zotero/PDF |
@@ -138,6 +139,8 @@ Settings → **Model connection** has a **Provider** switch. The two backends ar
   - **Response mode** — streaming (default) or blocking.
 
 The agent's prompt, model, and knowledge base live on the HiAgent platform; PaperPet only assembles the paper context into the query. One platform conversation is kept per paper and reused, and is cleared when you clear the chat. Stop cancels the platform task. HiAgent mode does not support screenshot input or model listing.
+
+In HiAgent mode the client sends the selection contract (`selected_text` / `selection_context` / `current_page`) inside the query. Use the input-protocol prompt in [`hiagentdoc/hiagent纸读paperpet提示词.md`](hiagentdoc/hiagent纸读paperpet提示词.md): it tells the agent that the paper context is already present, so it must not wait for a PDF attachment or call a file-conversion tool.
 
 ## Privacy
 
@@ -240,6 +243,7 @@ node scripts/mock-llm.js       # http://127.0.0.1:23333/v1
 | “Waiting for Zotero…” | Is Zotero running? Is PaperPet Bridge enabled? Check `%APPDATA%\PaperPet\bridge\plugin.log` for `started` |
 | Empty paper card | Open the PDF and make its reader tab active; wait 2 seconds |
 | No selection chip | Select text in the PDF text layer; scanned PDFs without OCR have no selectable text |
+| Answer drifts outside the selected passage | Use v1.0.1+: the exact selection is separated from its context window, and stale / cross-paper selections are dropped. If it still happens, check whether the selection spans pages |
 | Plugin not loading | Fully quit and reopen Zotero; confirm PaperPet Bridge is enabled under Tools → Plugins |
 | Bridge disappeared after a Zotero update | Zotero updates can remove sideloaded plugins. Quit Zotero, open PaperPet **Settings → Install/update bridge**, then reopen Zotero; or reinstall `prebuilt/paperpet-bridge.xpi` from Tools → Plugins |
 | 401 / 402 | Invalid key or insufficient balance; use **Test connection** |
@@ -249,7 +253,7 @@ node scripts/mock-llm.js       # http://127.0.0.1:23333/v1
 
 ## Testing
 
-- 8 context-processing unit tests: text cleaning, mojibake repair, page splitting, heading detection, BM25, selection lookup, prompt assembly, and abstract fallback.
+- 12 context-processing unit tests: text cleaning, mojibake repair, page splitting, heading detection, BM25, exact selection lookup, failed-location fallback, prompt assembly, selection freshness / attachment ownership, and abstract fallback.
 - 3 export unit tests: Markdown turns, JSON structure, and filename sanitization, including a check that screenshot base64 data is not embedded.
 - 13 HiAgent unit tests: API URL normalization, query assembly/truncation, conversation creation, SSE chunk merging (including a legacy double `data:` prefix), blocking mode, error mapping, connection test, and per-paper session storage.
 - End-to-end checks use a local mock OpenAI SSE server for streaming, KaTeX, context metadata, and history writes.

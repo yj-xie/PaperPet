@@ -25,7 +25,7 @@ import uuid
 import winreg
 
 APP_NAME = "纸读 PaperPet"
-APP_VERSION = "1.0.0"
+APP_VERSION = "1.0.1"
 APP_PUBLISHER = "PaperPet"
 EXE_NAME = "PaperPet.exe"
 PLUGIN_ID = "paperpet@local"

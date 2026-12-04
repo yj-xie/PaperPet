@@ -8,6 +8,7 @@ const {
   chunkPages,
   BM25Index,
   findSelectionContext,
+  usableSelection,
   buildMessages,
   cleanAbstract,
   SYSTEM_PROMPT,
@@ -83,8 +84,25 @@ test("findSelectionContext locates a selected sentence and adds a window", () =>
   );
   const result = findSelectionContext(pages, { text: "The selected sentence is here.", pageLabel: "1" });
   assert.equal(result.page, 1);
+  assert.equal(result.exact, true);
+  assert.equal(result.located, true);
+  assert.equal(result.exactText, "The selected sentence is here.");
+  assert.match(result.windowText, /short introduction/);
   assert.match(result.text, /selected sentence/);
-  assert.match(result.text, /short introduction/);
+});
+
+test("findSelectionContext does not fall back to the top of the page", () => {
+  const pages = splitPages(
+    "A short introduction to the problem. The selected sentence is here. More discussion follows.",
+  );
+  const result = findSelectionContext(pages, {
+    text: "This sentence is not in the extracted text.",
+    pageLabel: "1",
+  });
+  assert.equal(result.exact, false);
+  assert.equal(result.located, false);
+  assert.equal(result.exactText, "This sentence is not in the extracted text.");
+  assert.doesNotMatch(result.text, /short introduction/);
 });
 
 test("buildMessages puts stable dossier in system and selection in user message", () => {
@@ -117,10 +135,42 @@ test("buildMessages puts stable dossier in system and selection in user message"
   assert.match(built.messages[0].content, /A Test Paper/);
   assert.match(built.messages[0].content, /SECTION MAP/);
   assert.equal(built.messages.at(-1).role, "user");
-  assert.match(built.messages.at(-1).content, /<selected_text/);
-  assert.match(built.messages.at(-1).content, /minimizes a penalized risk/);
-  assert.match(built.messages.at(-1).content, /推导/);
+  const user = built.messages.at(-1).content;
+  assert.match(user, /<selected_text/);
+  const selected = user.match(/<selected_text[^>]*>([\s\S]*?)<\/selected_text>/)[1].trim();
+  assert.equal(selected, "minimizes a penalized risk");
+  assert.match(user, /<selection_context>/);
+  assert.match(user, /推导/);
   assert.equal(built.meta.selectionIncluded, true);
+  assert.equal(built.meta.selectionExact, true);
+  assert.equal(built.meta.selectionChars, "minimizes a penalized risk".length);
+});
+
+test("usableSelection drops a selection from a different attachment", () => {
+  const result = usableSelection(
+    { text: "selected", pageLabel: "1", attachmentItemID: 101, capturedAt: Date.now() },
+    { attachment: { itemID: 202 }, page: 1 },
+  );
+  assert.equal(result.selection, null);
+  assert.equal(result.dropped, "attachment-mismatch");
+});
+
+test("usableSelection drops a stale selection after the reader left its page", () => {
+  const now = Date.now();
+  const result = usableSelection(
+    { text: "selected", pageLabel: "2", attachmentItemID: 101, capturedAt: now - 60 * 60 * 1000 },
+    { attachment: { itemID: 101 }, page: 5, now },
+  );
+  assert.equal(result.selection, null);
+  assert.equal(result.dropped, "stale-page-mismatch");
+});
+
+test("usableSelection keeps a fresh selection on the same attachment", () => {
+  const now = Date.now();
+  const selection = { text: "selected", pageLabel: "2", attachmentItemID: 101, capturedAt: now };
+  const result = usableSelection(selection, { attachment: { itemID: 101 }, page: 2, now });
+  assert.equal(result.selection, selection);
+  assert.equal(result.dropped, null);
 });
 
 test("cleanAbstract falls back to page text when metadata is corrupt", () => {

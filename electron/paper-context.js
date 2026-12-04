@@ -320,42 +320,92 @@ function findSelectionContext(pages, selection, radius = 2500) {
   if (!selection || !selection.text) return null;
   const needle = cleanPageText(selection.text);
   if (!needle) return null;
-  const short = needle.slice(0, Math.min(90, needle.length)).toLowerCase();
+  const lowerNeedle = needle.toLowerCase();
+  const short = lowerNeedle.slice(0, Math.min(90, lowerNeedle.length));
   let page = null;
   let index = -1;
+  let exact = false;
   for (const item of pages) {
     const hay = item.text.toLowerCase();
-    index = hay.indexOf(needle.toLowerCase());
-    if (index === -1) index = hay.indexOf(short);
+    index = hay.indexOf(lowerNeedle);
+    if (index !== -1) {
+      page = item;
+      exact = true;
+      break;
+    }
+    index = hay.indexOf(short);
     if (index !== -1) {
       page = item;
       break;
     }
   }
   if (!page) {
-    const pageLabel = Number(selection.pageLabel);
-    if (Number.isFinite(pageLabel) && pages[pageLabel - 1]) {
-      page = pages[pageLabel - 1];
-      index = 0;
-    }
-  }
-  if (!page) {
+    // 定位失败时不要把 index=0 当成命中，否则会把整页开头当成选段。
     return {
       page: Number(selection.pageLabel) || null,
-      text: needle,
+      pageLabel: selection.pageLabel || "",
       exact: false,
+      located: false,
+      exactText: needle,
+      windowText: needle,
+      text: needle,
     };
   }
+  const exactEnd = Math.min(page.text.length, index + needle.length);
+  if (exact && cleanPageText(page.text.slice(index, exactEnd)).toLowerCase() !== lowerNeedle) {
+    exact = false;
+  }
+  const exactText = exact ? page.text.slice(index, exactEnd) : needle;
   const start = Math.max(0, index - radius);
   const end = Math.min(page.text.length, index + needle.length + radius);
   const before = start > 0 ? "…" : "";
   const after = end < page.text.length ? "…" : "";
+  const windowText = `${before}${page.text.slice(start, end)}${after}`;
   return {
     page: page.page,
-    pageLabel: selection.pageLabel || String(page.page),
-    text: `${before}${page.text.slice(start, end)}${after}`,
-    exact: true,
+    pageLabel: String(page.page),
+    exact,
+    located: true,
+    exactText,
+    windowText,
+    text: windowText,
+    start,
+    end,
   };
+}
+
+const SELECTION_MAX_AGE_MS = 30 * 60 * 1000;
+
+function usableSelection(selection, options = {}) {
+  const { attachment = null, page = 0, now = Date.now(), maxAgeMs = SELECTION_MAX_AGE_MS } = options;
+  if (!selection || !String(selection.text || "").trim()) {
+    return { selection: null, dropped: null };
+  }
+  const attachmentId = attachment?.itemID;
+  if (
+    selection.attachmentItemID &&
+    attachmentId !== undefined &&
+    attachmentId !== null &&
+    String(selection.attachmentItemID) !== String(attachmentId)
+  ) {
+    return { selection: null, dropped: "attachment-mismatch" };
+  }
+  const capturedAt = Number(selection.capturedAt);
+  const selectionPage = Number(selection.pageLabel);
+  const currentPage = Number(page);
+  if (
+    Number.isFinite(capturedAt) &&
+    capturedAt > 0 &&
+    now - capturedAt > maxAgeMs &&
+    Number.isFinite(selectionPage) &&
+    selectionPage > 0 &&
+    Number.isFinite(currentPage) &&
+    currentPage > 0 &&
+    selectionPage !== currentPage
+  ) {
+    return { selection: null, dropped: "stale-page-mismatch" };
+  }
+  return { selection, dropped: null };
 }
 
 function pageContext(pages, pageNumber, radius = 1, maxChars = 7000) {
@@ -581,9 +631,18 @@ function buildUserContent({
   }
 
   if (selectionContext) {
+    const exactText = selectionContext.exactText || selectionContext.text;
+    const exactAttr = selectionContext.exact ? "true" : "false";
     sections.push(
-      `<selected_text page="${selectionContext.pageLabel || selectionContext.page || "?"}">\n${selectionContext.text}\n</selected_text>`,
+      `<selected_text page="${selectionContext.pageLabel || selectionContext.page || "?"}" exact="${exactAttr}">\n${exactText}\n</selected_text>`,
     );
+    if (
+      selectionContext.located !== false &&
+      selectionContext.windowText &&
+      selectionContext.windowText !== exactText
+    ) {
+      sections.push(`<selection_context>\n${selectionContext.windowText}\n</selection_context>`);
+    }
   }
   if (pageCtx) {
     sections.push(
@@ -609,6 +668,9 @@ function buildUserContent({
     meta: {
       selectionPage: selectionContext?.page || null,
       selectionIncluded: Boolean(selectionContext),
+      selectionExact: selectionContext ? Boolean(selectionContext.exact) : null,
+      selectionChars: selectionContext?.exactText ? selectionContext.exactText.length : 0,
+      selectionWindowChars: selectionContext?.windowText ? selectionContext.windowText.length : 0,
       currentPage: page || null,
       chunks: chunks.length,
       pages: chunks.map((c) => c.page),
@@ -692,7 +754,10 @@ const SYSTEM_PROMPT = `你是「纸读 PaperPet」，一位专注统计学、概
 11. 如果上下文中没有正在阅读的论文，而用户问“这篇论文”，提醒他在 Zotero 中打开 PDF，并让 PaperPet 桥接插件同步。
 12. 不要输出“作为 AI 模型”之类的免责声明；直接像一个坐在旁边的师兄/助教那样说话。
 13. 当用户附上截图时，第一步必须逐字转写图中的内容；公式用 LaTeX，标出看不清的符号，然后再解释。不要跳过转写直接给结论。
-14. 当问题涉及复杂公式（多重求和/积分、期望、范数、约束优化、矩阵分解、变分）时，先用 2–4 句给一个生活化类比或低维数值特例，再进入公式推导。不要等用户要求“给个例子”。简单记号或单步代数不必强行举例，例子不能替代严格定义。`;
+14. 当问题涉及复杂公式（多重求和/积分、期望、范数、约束优化、矩阵分解、变分）时，先用 2–4 句给一个生活化类比或低维数值特例，再进入公式推导。不要等用户要求“给个例子”。简单记号或单步代数不必强行举例，例子不能替代严格定义。
+15. 「selected_text」是用户真实选中的文字；「selection_context」是选区前后用于理解的窗口；「current_page」是当前页背景。解释选段时只针对「selected_text」，不要概括窗口或当前页的范围。若「selected_text」带 exact="false"，说明选区未能在页面中精确定位，只能依据其中的短引回答，不要推测页码。
+16. 正常回答不要复述“我收到了什么”或罗列上下文字段；只有用户明确要求时才复述输入。
+17. 不要等待或调用 PDF 转换工具；论文正文已经在本次上下文里。没有可读正文时，明确说“上下文不足”。`;
 
 module.exports = {
   cleanPageText,
@@ -706,6 +771,7 @@ module.exports = {
   tokenize,
   BM25Index,
   findSelectionContext,
+  usableSelection,
   pageContext,
   buildDossier,
   buildUserContent,

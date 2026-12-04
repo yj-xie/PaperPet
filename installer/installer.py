@@ -1,0 +1,586 @@
+# -*- coding: utf-8 -*-
+"""纸读 PaperPet 一键安装程序。
+
+功能：
+1. 将内置的 PaperPet 桌面应用安装到本机（默认 %LOCALAPPDATA%\\Programs\\PaperPet）。
+2. 在桌面与开始菜单创建快捷方式。
+3. 自动为 Zotero 安装 PaperPet Bridge 桥接插件。
+4. 可选安装完成后立即启动。
+
+本程序以 PyInstaller onefile 打包，内置 payload.tar.xz（裁剪后的 Electron 应用）
+与 paperpet-bridge.xpi（Zotero 桥接插件）。
+"""
+
+import json
+import os
+import queue
+import re
+import shutil
+import subprocess
+import sys
+import tarfile
+import threading
+import time
+import uuid
+import winreg
+
+APP_NAME = "纸读 PaperPet"
+APP_VERSION = "1.0.0"
+APP_PUBLISHER = "PaperPet"
+EXE_NAME = "PaperPet.exe"
+PLUGIN_ID = "paperpet@local"
+CREATE_NO_WINDOW = 0x08000000
+
+
+# --------------------------------------------------------------------------- #
+# 路径与基础工具
+# --------------------------------------------------------------------------- #
+def resource_path(name):
+    """返回打包资源路径（onefile 运行时位于 _MEIPASS 临时目录）。"""
+    base = getattr(sys, "_MEIPASS", os.path.dirname(os.path.abspath(__file__)))
+    return os.path.join(base, name)
+
+
+def default_install_dir():
+    base = os.environ.get("LOCALAPPDATA") or os.path.expanduser(r"~\AppData\Local")
+    return os.path.join(base, "Programs", "PaperPet")
+
+
+def appdata_dir():
+    return os.environ.get("APPDATA") or os.path.expanduser(r"~\AppData\Roaming")
+
+
+def run_hidden(args):
+    return subprocess.run(
+        args,
+        capture_output=True,
+        text=True,
+        errors="ignore",
+        creationflags=CREATE_NO_WINDOW,
+    )
+
+
+# --------------------------------------------------------------------------- #
+# Zotero 插件安装（与 electron/main.js 中 installPlugin 保持一致）
+# --------------------------------------------------------------------------- #
+def zotero_is_running():
+    try:
+        out = run_hidden(["tasklist", "/FI", "IMAGENAME eq zotero.exe", "/NH"])
+        return "zotero.exe" in (out.stdout or "").lower()
+    except Exception:
+        return False
+
+
+def find_zotero_profile():
+    profiles_ini = os.path.join(appdata_dir(), "Zotero", "Zotero", "profiles.ini")
+    try:
+        with open(profiles_ini, "r", encoding="utf-8", errors="ignore") as handle:
+            ini = handle.read()
+    except OSError:
+        return None
+    fallback = None
+    for block in (b.strip() for b in ini.split("[")):
+        path_match = re.search(r"Path=(.+)", block)
+        if not path_match:
+            continue
+        raw = path_match.group(1).strip()
+        target = raw if os.path.isabs(raw) else os.path.join(os.path.dirname(profiles_ini), raw)
+        if re.search(r"Default\s*=\s*1", block, re.IGNORECASE):
+            return target
+        if fallback is None:
+            fallback = target
+    return fallback
+
+
+def extension_entry(xpi_path):
+    file_uri = "file:///" + xpi_path.replace("\\", "/")
+    return {
+        "id": PLUGIN_ID,
+        "syncGUID": "{" + str(uuid.uuid4()) + "}",
+        "version": APP_VERSION,
+        "type": "extension",
+        "loader": None,
+        "updateURL": None,
+        "installOrigins": None,
+        "manifestVersion": 2,
+        "optionsURL": None,
+        "optionsType": None,
+        "optionsBrowserStyle": True,
+        "aboutURL": None,
+        "defaultLocale": {
+            "name": "PaperPet Bridge",
+            "description": "Tells PaperPet which paper you are reading in Zotero.",
+            "creator": "PaperPet",
+            "homepageURL": None,
+        },
+        "visible": True,
+        "active": True,
+        "userDisabled": False,
+        "appDisabled": False,
+        "embedderDisabled": False,
+        "installDate": 0,
+        "updateDate": 0,
+        "applyBackgroundUpdates": 1,
+        "path": xpi_path,
+        "skinnable": False,
+        "sourceURI": file_uri,
+        "releaseNotesURI": None,
+        "softDisabled": False,
+        "foreignInstall": False,
+        "strictCompatibility": True,
+        "locales": [],
+        "targetApplications": [
+            {"id": "zotero@zotero.org", "minVersion": "7.0", "maxVersion": "10.0.*"}
+        ],
+        "targetPlatforms": [],
+        "signedState": 0,
+        "signedTypes": [],
+        "signedDate": None,
+        "seen": True,
+        "dependencies": [],
+        "incognito": "spanning",
+        "userPermissions": {"permissions": [], "origins": [], "data_collection": []},
+        "optionalPermissions": {"permissions": [], "origins": [], "data_collection": []},
+        "requestedPermissions": {"permissions": [], "origins": [], "data_collection": []},
+        "icons": {"48": "icon.png", "96": "icon.png"},
+        "iconURL": None,
+        "blocklistAttentionDismissed": False,
+        "blocklistState": 0,
+        "blocklistURL": None,
+        "startupData": None,
+        "hidden": False,
+        "installTelemetryInfo": {"source": "about:addons", "method": "install-from-file"},
+        "recommendationState": None,
+        "rootURI": "jar:" + file_uri + "!/",
+        "location": "app-profile",
+    }
+
+
+def install_zotero_plugin():
+    xpi = resource_path("paperpet-bridge.xpi")
+    if not os.path.exists(xpi):
+        return {"ok": False, "error": "安装包内缺少桥接插件文件 (paperpet-bridge.xpi)。"}
+    if zotero_is_running():
+        return {
+            "ok": False,
+            "needsClosed": True,
+            "error": "检测到 Zotero 正在运行。请完全退出 Zotero（含系统托盘图标）后重试。",
+        }
+    profile = find_zotero_profile()
+    if not profile or not os.path.isdir(profile):
+        return {
+            "ok": False,
+            "error": "未找到 Zotero 配置目录。请确认已安装 Zotero 7 及以上版本，并至少启动过一次。",
+        }
+    try:
+        ext_dir = os.path.join(profile, "extensions")
+        os.makedirs(ext_dir, exist_ok=True)
+        target = os.path.join(ext_dir, PLUGIN_ID + ".xpi")
+        shutil.copyfile(xpi, target)
+
+        registry = os.path.join(profile, "extensions.json")
+        data = {"schemaVersion": 37, "addons": []}
+        if os.path.exists(registry):
+            try:
+                with open(registry, "r", encoding="utf-8") as handle:
+                    data = json.load(handle)
+            except Exception:
+                return {"ok": False, "error": "Zotero 的插件索引无法解析，请手动安装。"}
+            shutil.copyfile(registry, registry + ".paperpet.bak")
+
+        addons = [
+            addon
+            for addon in (data.get("addons") or [])
+            if isinstance(addon, dict) and addon.get("id") != PLUGIN_ID
+        ]
+        entry = extension_entry(target)
+        now_ms = int(time.time() * 1000)
+        entry["installDate"] = now_ms
+        entry["updateDate"] = now_ms
+        addons.append(entry)
+        data["addons"] = addons
+        with open(registry, "w", encoding="utf-8") as handle:
+            json.dump(data, handle, ensure_ascii=False, separators=(",", ":"))
+        return {"ok": True, "target": target, "profile": profile}
+    except Exception as error:  # noqa: BLE001
+        return {"ok": False, "error": "插件安装失败：%s" % error}
+
+
+# --------------------------------------------------------------------------- #
+# 安装主体步骤
+# --------------------------------------------------------------------------- #
+def remove_tree(path):
+    if os.path.isdir(path):
+        shutil.rmtree(path, ignore_errors=True)
+
+
+def extract_payload(dest, on_member):
+    payload = resource_path("payload.tar.xz")
+    if not os.path.exists(payload):
+        raise FileNotFoundError("安装包内缺少应用数据 (payload.tar.xz)。")
+    os.makedirs(dest, exist_ok=True)
+    with tarfile.open(payload, "r:xz") as tar:
+        members = tar.getmembers()
+        total = len(members)
+        for index, member in enumerate(members):
+            tar.extract(member, dest)
+            if on_member:
+                on_member(index + 1, total, member.name)
+
+
+def directory_size_kb(path):
+    total = 0
+    for root, _dirs, files in os.walk(path):
+        for name in files:
+            try:
+                total += os.path.getsize(os.path.join(root, name))
+            except OSError:
+                pass
+    return total // 1024
+
+
+def create_shortcuts(install_dir):
+    target = os.path.join(install_dir, EXE_NAME)
+    script = (
+        "$ws = New-Object -ComObject WScript.Shell\r\n"
+        "$desktop = [Environment]::GetFolderPath('Desktop')\r\n"
+        "$programs = [Environment]::GetFolderPath('Programs')\r\n"
+        "foreach ($dir in @($desktop, $programs)) {\r\n"
+        "  $lnk = Join-Path $dir '纸读 PaperPet.lnk'\r\n"
+        "  $sc = $ws.CreateShortcut($lnk)\r\n"
+        "  $sc.TargetPath = '%s'\r\n"
+        "  $sc.Arguments = '--no-sandbox'\r\n"
+        "  $sc.WorkingDirectory = '%s'\r\n"
+        "  $sc.IconLocation = '%s,0'\r\n"
+        "  $sc.Description = '纸读 PaperPet · Zotero 论文陪读桌宠'\r\n"
+        "  $sc.Save()\r\n"
+        "}\r\n" % (target, install_dir, target)
+    )
+    result = run_hidden(
+        ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", script]
+    )
+    if result.returncode != 0:
+        raise RuntimeError("创建快捷方式失败：" + (result.stderr or "").strip())
+
+
+def write_uninstaller(install_dir):
+    uninstall = os.path.join(install_dir, "卸载纸读.cmd")
+    content = (
+        "@echo off\r\n"
+        "chcp 65001 >nul\r\n"
+        "reg delete \"HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\PaperPet\" /f >nul 2>&1\r\n"
+        "powershell -NoProfile -Command \"$d=[Environment]::GetFolderPath('Desktop');"
+        "$p=[Environment]::GetFolderPath('Programs');"
+        "Remove-Item (Join-Path $d '纸读 PaperPet.lnk') -ErrorAction SilentlyContinue;"
+        "Remove-Item (Join-Path $p '纸读 PaperPet.lnk') -ErrorAction SilentlyContinue\" >nul 2>&1\r\n"
+        "start \"\" /b cmd /c \"ping 127.0.0.1 -n 3 >nul & rmdir /s /q \"\"%~dp0\"\"\"\r\n"
+        "exit\r\n"
+    )
+    with open(uninstall, "w", encoding="utf-8", newline="") as handle:
+        handle.write(content)
+    return uninstall
+
+
+def write_registry(install_dir, uninstall_cmd):
+    try:
+        key_path = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\PaperPet"
+        key = winreg.CreateKey(winreg.HKEY_CURRENT_USER, key_path)
+        values = {
+            "DisplayName": APP_NAME,
+            "DisplayVersion": APP_VERSION,
+            "Publisher": APP_PUBLISHER,
+            "DisplayIcon": os.path.join(install_dir, EXE_NAME),
+            "InstallLocation": install_dir,
+            "UninstallString": 'cmd /c ""%s""' % uninstall_cmd,
+            "EstimatedSize": directory_size_kb(install_dir),
+            "NoModify": 1,
+            "NoRepair": 1,
+        }
+        for name, value in values.items():
+            if isinstance(value, int):
+                winreg.SetValueEx(key, name, 0, winreg.REG_DWORD, value)
+            else:
+                winreg.SetValueEx(key, name, 0, winreg.REG_SZ, value)
+        winreg.CloseKey(key)
+    except Exception:
+        pass
+
+
+def perform_install(install_dir, want_plugin, post_status, post_progress):
+    post_status("正在准备安装目录…")
+    if os.path.isdir(install_dir):
+        remove_tree(install_dir)
+    os.makedirs(install_dir, exist_ok=True)
+
+    post_status("正在解压应用文件（首次安装约需半分钟）…")
+
+    def on_member(done, total, name):
+        post_progress(done, total, name)
+
+    extract_payload(install_dir, on_member)
+
+    post_status("正在创建桌面与开始菜单快捷方式…")
+    create_shortcuts(install_dir)
+    uninstall_cmd = write_uninstaller(install_dir)
+    write_registry(install_dir, uninstall_cmd)
+
+    plugin_result = None
+    if want_plugin:
+        post_status("正在为 Zotero 安装桥接插件…")
+        plugin_result = install_zotero_plugin()
+        if plugin_result.get("ok"):
+            post_status("Zotero 桥接插件安装完成。")
+        elif plugin_result.get("needsClosed"):
+            post_status("已安装 PaperPet，但插件需要先关闭 Zotero 才能安装。")
+        else:
+            post_status("已安装 PaperPet，但 Zotero 插件未完成：" + plugin_result.get("error", ""))
+    else:
+        post_status("已跳过 Zotero 插件安装。")
+
+    return {"install_dir": install_dir, "plugin": plugin_result}
+
+
+def launch_paperpet(install_dir):
+    exe = os.path.join(install_dir, EXE_NAME)
+    if not os.path.exists(exe):
+        return False
+    subprocess.Popen([exe, "--no-sandbox"], cwd=install_dir, close_fds=True)
+    return True
+
+
+def _selftest(argv):
+    """打包自检：验证内嵌 payload / xpi 存在且能解压出可运行的应用结构。"""
+    import tempfile
+
+    out = None
+    for item in argv:
+        if item.startswith("--selftest-out="):
+            out = item.split("=", 1)[1]
+    result = {
+        "payload": os.path.exists(resource_path("payload.tar.xz")),
+        "xpi": os.path.exists(resource_path("paperpet-bridge.xpi")),
+        "extract_ok": False,
+        "error": None,
+    }
+    tmp = tempfile.mkdtemp(prefix="ppinst_")
+    try:
+        extract_payload(tmp, None)
+        result["extract_ok"] = os.path.exists(os.path.join(tmp, EXE_NAME)) and os.path.exists(
+            os.path.join(tmp, "resources", "app", "electron", "main.js")
+        )
+    except Exception as error:  # noqa: BLE001
+        result["error"] = str(error)
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+    text = json.dumps(result, ensure_ascii=False)
+    if out:
+        with open(out, "w", encoding="utf-8") as handle:
+            handle.write(text)
+    sys.exit(0 if (result["payload"] and result["xpi"] and result["extract_ok"]) else 1)
+
+
+# --------------------------------------------------------------------------- #
+# 图形界面
+# --------------------------------------------------------------------------- #
+def run_gui():
+    import tkinter as tk
+    from tkinter import ttk, messagebox
+
+    events = queue.Queue()
+    state = {"install_dir": default_install_dir(), "done": False}
+
+    root = tk.Tk()
+    root.title(APP_NAME + " 安装程序")
+    root.configure(bg="#f6f3ea")
+    root.geometry("620x460")
+    root.resizable(False, False)
+    try:
+        icon = resource_path("icon.ico")
+        if os.path.exists(icon):
+            root.iconbitmap(icon)
+    except Exception:
+        pass
+
+    header = tk.Label(
+        root,
+        text="🐾  " + APP_NAME,
+        font=("Microsoft YaHei UI", 20, "bold"),
+        bg="#f6f3ea",
+        fg="#3a2f28",
+    )
+    header.pack(pady=(24, 4))
+    subtitle = tk.Label(
+        root,
+        text="Zotero 论文陪读桌宠 · 一键安装",
+        font=("Microsoft YaHei UI", 11),
+        bg="#f6f3ea",
+        fg="#8a7a6c",
+    )
+    subtitle.pack()
+
+    info = tk.Label(
+        root,
+        justify="left",
+        anchor="w",
+        bg="#fffdf7",
+        fg="#4a4038",
+        relief="solid",
+        bd=1,
+        padx=16,
+        pady=12,
+        font=("Microsoft YaHei UI", 10),
+        text=(
+            "本程序将自动完成：\n"
+            "  1. 把「纸读 PaperPet」安装到本机\n"
+            "  2. 在桌面 / 开始菜单创建快捷方式\n"
+            "  3. 为 Zotero 安装 PaperPet 桥接插件\n\n"
+            "安装位置：" + default_install_dir() + "\n"
+            "提示：安装插件前请先完全退出 Zotero（含托盘图标）。"
+        ),
+    )
+    info.pack(fill="x", padx=30, pady=(18, 10))
+
+    progress = ttk.Progressbar(root, mode="determinate", maximum=100)
+    progress.pack(fill="x", padx=30, pady=(4, 6))
+
+    status = tk.Label(
+        root,
+        text="准备就绪，点击下方按钮开始安装。",
+        bg="#f6f3ea",
+        fg="#5a4f45",
+        anchor="w",
+        font=("Microsoft YaHei UI", 10),
+    )
+    status.pack(fill="x", padx=30)
+
+    buttons = tk.Frame(root, bg="#f6f3ea")
+    buttons.pack(fill="x", padx=30, pady=(14, 20))
+
+    install_btn = tk.Button(
+        buttons,
+        text="开始安装",
+        font=("Microsoft YaHei UI", 12, "bold"),
+        bg="#e08d3c",
+        fg="white",
+        activebackground="#c9782d",
+        activeforeground="white",
+        relief="flat",
+        padx=24,
+        pady=8,
+        cursor="hand2",
+    )
+    install_btn.pack(side="left")
+
+    launch_btn = tk.Button(
+        buttons,
+        text="打开纸读 PaperPet",
+        font=("Microsoft YaHei UI", 11),
+        bg="#3a8f6a",
+        fg="white",
+        activebackground="#317a5a",
+        activeforeground="white",
+        relief="flat",
+        padx=18,
+        pady=8,
+        state="disabled",
+        cursor="hand2",
+        command=lambda: launch_paperpet(state["install_dir"]),
+    )
+    launch_btn.pack(side="left", padx=10)
+
+    close_btn = tk.Button(
+        buttons,
+        text="退出",
+        font=("Microsoft YaHei UI", 11),
+        bg="#d9d2c4",
+        fg="#4a4038",
+        activebackground="#c7bfae",
+        relief="flat",
+        padx=18,
+        pady=8,
+        cursor="hand2",
+        command=root.destroy,
+    )
+    close_btn.pack(side="right")
+
+    def post_status(text):
+        events.put(("status", text))
+
+    def post_progress(done, total, name):
+        events.put(("progress", done, total, name))
+
+    def worker(want_plugin):
+        try:
+            result = perform_install(
+                state["install_dir"], want_plugin, post_status, post_progress
+            )
+            events.put(("done", result))
+        except Exception as error:  # noqa: BLE001
+            events.put(("error", str(error)))
+
+    def start_install():
+        install_btn.config(state="disabled")
+        close_btn.config(state="disabled")
+        progress.config(value=0)
+        # 默认自动安装 Zotero 桥接插件；仅当 Zotero 正在运行（会占用配置文件）时才询问。
+        if zotero_is_running():
+            want_plugin = messagebox.askyesno(
+                "请先关闭 Zotero",
+                "检测到 Zotero 正在运行。为保证桥接插件自动安装成功，请先完全退出 Zotero"
+                "（含系统托盘图标）。\n\n已完全退出？\n\n选“是”：继续安装 PaperPet 并自动装插件；\n"
+                "选“否”：仅安装 PaperPet，稍后再装插件。",
+            )
+        else:
+            want_plugin = True
+        threading.Thread(target=worker, args=(want_plugin,), daemon=True).start()
+
+    install_btn.config(command=start_install)
+
+    def poll():
+        try:
+            while True:
+                event = events.get_nowait()
+                if event[0] == "status":
+                    status.config(text=event[1])
+                elif event[0] == "progress":
+                    done, total, name = event[1], event[2], event[3]
+                    progress.config(value=int(done * 100 / max(total, 1)))
+                    status.config(text="正在安装：%s (%d/%d)" % (name, done, total))
+                elif event[0] == "done":
+                    progress.config(value=100)
+                    state["done"] = True
+                    result = event[1]
+                    install_btn.config(state="disabled")
+                    launch_btn.config(state="normal")
+                    close_btn.config(state="normal")
+                    plugin = result.get("plugin")
+                    if plugin and plugin.get("ok"):
+                        msg = "安装完成！\n\nPaperPet 已安装到：\n%s\n\nZotero 桥接插件已安装，重新打开 Zotero 即可生效。" % result["install_dir"]
+                    elif plugin and plugin.get("needsClosed"):
+                        msg = "PaperPet 已安装完成。\n\n但 Zotero 正在运行，插件未安装。\n请完全退出 Zotero 后，重新运行本安装程序并仅安装插件，或在 PaperPet 设置中再点安装。"
+                    elif plugin:
+                        msg = "PaperPet 已安装完成。\n\nZotero 插件未安装成功：\n%s" % plugin.get("error", "")
+                    else:
+                        msg = "PaperPet 已安装完成（未安装 Zotero 插件）。"
+                    status.config(text="安装完成。")
+                    messagebox.showinfo("安装完成", msg)
+                elif event[0] == "error":
+                    install_btn.config(state="normal")
+                    close_btn.config(state="normal")
+                    progress.config(value=0)
+                    status.config(text="安装失败。")
+                    messagebox.showerror("安装失败", "安装过程中出现问题：\n\n" + event[1])
+        except queue.Empty:
+            pass
+        root.after(120, poll)
+
+    poll()
+    root.mainloop()
+
+
+if __name__ == "__main__":
+    if "--selftest" in sys.argv:
+        _selftest(sys.argv)
+    else:
+        run_gui()

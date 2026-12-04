@@ -46,6 +46,50 @@ def default_install_dir():
     return os.path.join(base, "Programs", "PaperPet")
 
 
+def normalize_install_dir(path):
+    """校验并归一化用户自定义的安装目录，拒绝可能导致误删的危险路径。"""
+    raw = str(path or "").strip().strip('"')
+    if not raw:
+        raise ValueError("安装路径不能为空。")
+    target = os.path.abspath(os.path.expanduser(raw))
+    _drive, tail = os.path.splitdrive(target)
+    if not tail or not tail.strip("\\/"):
+        raise ValueError("不能直接安装到磁盘根目录，请选择一个子文件夹。")
+    if any(ch in target for ch in '<>|"?*'):
+        raise ValueError("安装路径包含 Windows 不允许的字符。")
+    lowered = target.lower().rstrip("\\/")
+    system_root = (os.environ.get("SystemRoot") or r"C:\Windows").lower().rstrip("\\/")
+    if lowered == system_root or lowered.startswith(system_root + os.sep):
+        raise ValueError("不能安装到系统目录（Windows）中。")
+    exact_blocked = [
+        os.environ.get("ProgramFiles"),
+        os.environ.get("ProgramFiles(x86)"),
+        os.environ.get("ProgramData"),
+        os.environ.get("USERPROFILE"),
+        os.environ.get("PUBLIC"),
+    ]
+    for item in exact_blocked:
+        if item and lowered == item.lower().rstrip("\\/"):
+            raise ValueError("请不要直接安装到该目录，请选择它下面的子文件夹。")
+    return target
+
+
+def prepare_install_dir(path):
+    """归一化并准备安装目录；只允许覆盖已存在的 PaperPet 安装。"""
+    target = normalize_install_dir(path)
+    if os.path.isdir(target):
+        existing = os.listdir(target)
+        if existing:
+            if not os.path.exists(os.path.join(target, EXE_NAME)):
+                raise ValueError(
+                    "目标文件夹不为空，且不像已有的 PaperPet 安装目录。"
+                    "请选择空文件夹或新建文件夹。"
+                )
+            remove_tree(target)
+    os.makedirs(target, exist_ok=True)
+    return target
+
+
 def appdata_dir():
     return os.environ.get("APPDATA") or os.path.expanduser(r"~\AppData\Roaming")
 
@@ -239,6 +283,11 @@ def directory_size_kb(path):
     return total // 1024
 
 
+def _ps_quote(value):
+    """把路径安全地放进 PowerShell 单引号字符串，防止引号注入。"""
+    return "'" + str(value).replace("'", "''") + "'"
+
+
 def create_shortcuts(install_dir):
     target = os.path.join(install_dir, EXE_NAME)
     icon = os.path.join(install_dir, "resources", "app", "assets", "icon.ico")
@@ -250,13 +299,14 @@ def create_shortcuts(install_dir):
         "foreach ($dir in @($desktop, $programs)) {\r\n"
         "  $lnk = Join-Path $dir '纸读 PaperPet.lnk'\r\n"
         "  $sc = $ws.CreateShortcut($lnk)\r\n"
-        "  $sc.TargetPath = '%s'\r\n"
+        "  $sc.TargetPath = %s\r\n"
         "  $sc.Arguments = '--no-sandbox'\r\n"
-        "  $sc.WorkingDirectory = '%s'\r\n"
-        "  $sc.IconLocation = '%s'\r\n"
+        "  $sc.WorkingDirectory = %s\r\n"
+        "  $sc.IconLocation = %s\r\n"
         "  $sc.Description = '纸读 PaperPet · Zotero 论文陪读桌宠'\r\n"
         "  $sc.Save()\r\n"
-        "}\r\n" % (target, install_dir, icon_location)
+        "}\r\n"
+        % (_ps_quote(target), _ps_quote(install_dir), _ps_quote(icon_location))
     )
     result = run_hidden(
         ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", script]
@@ -310,9 +360,7 @@ def write_registry(install_dir, uninstall_cmd):
 
 def perform_install(install_dir, want_plugin, post_status, post_progress):
     post_status("正在准备安装目录…")
-    if os.path.isdir(install_dir):
-        remove_tree(install_dir)
-    os.makedirs(install_dir, exist_ok=True)
+    install_dir = prepare_install_dir(install_dir)
 
     post_status("正在解压应用文件（首次安装约需半分钟）…")
 
@@ -387,7 +435,7 @@ def _selftest(argv):
 # --------------------------------------------------------------------------- #
 def run_gui():
     import tkinter as tk
-    from tkinter import ttk, messagebox
+    from tkinter import ttk, messagebox, filedialog
 
     events = queue.Queue()
     state = {"install_dir": default_install_dir(), "done": False}
@@ -395,7 +443,7 @@ def run_gui():
     root = tk.Tk()
     root.title(APP_NAME + " 安装程序")
     root.configure(bg="#f6f3ea")
-    root.geometry("620x460")
+    root.geometry("620x520")
     root.resizable(False, False)
     try:
         icon = resource_path("icon.ico")
@@ -437,11 +485,51 @@ def run_gui():
             "  1. 把「纸读 PaperPet」安装到本机\n"
             "  2. 在桌面 / 开始菜单创建快捷方式\n"
             "  3. 为 Zotero 安装 PaperPet 桥接插件\n\n"
-            "安装位置：" + default_install_dir() + "\n"
+            "默认安装位置：%s\n"
+            "可在下方「安装位置」自定义，或点击「浏览…」选择文件夹。\n"
             "提示：安装插件前请先完全退出 Zotero（含托盘图标）。"
-        ),
+        )
+        % default_install_dir(),
     )
     info.pack(fill="x", padx=30, pady=(18, 10))
+
+    path_var = tk.StringVar(value=default_install_dir())
+
+    def browse_install_dir():
+        current = path_var.get().strip() or default_install_dir()
+        chosen = filedialog.askdirectory(
+            initialdir=current,
+            title="选择 PaperPet 安装位置",
+        )
+        if chosen:
+            path_var.set(os.path.normpath(chosen))
+
+    path_row = tk.Frame(root, bg="#f6f3ea")
+    path_row.pack(fill="x", padx=30, pady=(2, 4))
+    path_label = tk.Label(
+        path_row,
+        text="安装位置",
+        bg="#f6f3ea",
+        fg="#4a4038",
+        font=("Microsoft YaHei UI", 10),
+    )
+    path_label.pack(side="left")
+    path_entry = ttk.Entry(path_row, textvariable=path_var)
+    path_entry.pack(side="left", fill="x", expand=True, padx=(10, 8))
+    browse_btn = tk.Button(
+        path_row,
+        text="浏览…",
+        font=("Microsoft YaHei UI", 10),
+        bg="#d9d2c4",
+        fg="#4a4038",
+        activebackground="#c7bfae",
+        relief="flat",
+        padx=12,
+        pady=2,
+        cursor="hand2",
+        command=browse_install_dir,
+    )
+    browse_btn.pack(side="left")
 
     progress = ttk.Progressbar(root, mode="determinate", maximum=100)
     progress.pack(fill="x", padx=30, pady=(4, 6))
@@ -522,7 +610,21 @@ def run_gui():
             events.put(("error", str(error)))
 
     def start_install():
+        try:
+            target = normalize_install_dir(path_var.get())
+            if os.path.isdir(target) and os.listdir(target):
+                if not os.path.exists(os.path.join(target, EXE_NAME)):
+                    raise ValueError(
+                        "目标文件夹不为空，且不像已有的 PaperPet 安装目录。"
+                        "请选择空文件夹或新建文件夹。"
+                    )
+        except ValueError as error:
+            messagebox.showerror("安装路径无效", str(error))
+            return
+        state["install_dir"] = target
         install_btn.config(state="disabled")
+        path_entry.config(state="disabled")
+        browse_btn.config(state="disabled")
         close_btn.config(state="disabled")
         progress.config(value=0)
         # 默认自动安装 Zotero 桥接插件；仅当 Zotero 正在运行（会占用配置文件）时才询问。
@@ -553,6 +655,7 @@ def run_gui():
                     progress.config(value=100)
                     state["done"] = True
                     result = event[1]
+                    state["install_dir"] = result.get("install_dir") or state["install_dir"]
                     install_btn.config(state="disabled")
                     launch_btn.config(state="normal")
                     close_btn.config(state="normal")
@@ -569,6 +672,8 @@ def run_gui():
                     messagebox.showinfo("安装完成", msg)
                 elif event[0] == "error":
                     install_btn.config(state="normal")
+                    path_entry.config(state="normal")
+                    browse_btn.config(state="normal")
                     close_btn.config(state="normal")
                     progress.config(value=0)
                     status.config(text="安装失败。")

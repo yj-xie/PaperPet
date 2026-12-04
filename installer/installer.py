@@ -241,6 +241,8 @@ def directory_size_kb(path):
 
 def create_shortcuts(install_dir):
     target = os.path.join(install_dir, EXE_NAME)
+    icon = os.path.join(install_dir, "resources", "app", "assets", "icon.ico")
+    icon_location = icon if os.path.exists(icon) else target + ",0"
     script = (
         "$ws = New-Object -ComObject WScript.Shell\r\n"
         "$desktop = [Environment]::GetFolderPath('Desktop')\r\n"
@@ -251,10 +253,10 @@ def create_shortcuts(install_dir):
         "  $sc.TargetPath = '%s'\r\n"
         "  $sc.Arguments = '--no-sandbox'\r\n"
         "  $sc.WorkingDirectory = '%s'\r\n"
-        "  $sc.IconLocation = '%s,0'\r\n"
+        "  $sc.IconLocation = '%s'\r\n"
         "  $sc.Description = '纸读 PaperPet · Zotero 论文陪读桌宠'\r\n"
         "  $sc.Save()\r\n"
-        "}\r\n" % (target, install_dir, target)
+        "}\r\n" % (target, install_dir, icon_location)
     )
     result = run_hidden(
         ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", script]

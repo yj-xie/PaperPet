@@ -44,6 +44,25 @@ def ensure_plugin():
     )
 
 
+def apply_icon(exe_path):
+    """把 assets/icon.ico 写入 PaperPet.exe，避免桌面/任务栏显示 Electron 默认图标。"""
+    log("写入应用图标")
+    electron = os.path.join(ELECTRON_DIST, "electron.exe")
+    if not os.path.exists(electron):
+        log("未找到 Electron 运行时，跳过图标写入")
+        return
+    env = dict(os.environ, ELECTRON_RUN_AS_NODE="1")
+    subprocess.check_call(
+        [
+            electron,
+            os.path.join(ROOT, "installer", "set-exe-icon.cjs"),
+            exe_path,
+            os.path.join(ROOT, "assets", "icon.ico"),
+        ],
+        env=env,
+    )
+
+
 def assemble_payload():
     log("组装应用 payload")
     if not os.path.isdir(ELECTRON_DIST):
@@ -54,7 +73,9 @@ def assemble_payload():
         shutil.rmtree(PAYLOAD_DIR)
     os.makedirs(PAYLOAD_DIR)
     shutil.copytree(ELECTRON_DIST, PAYLOAD_DIR, dirs_exist_ok=True)
-    shutil.move(os.path.join(PAYLOAD_DIR, "electron.exe"), os.path.join(PAYLOAD_DIR, "PaperPet.exe"))
+    paperpet_exe = os.path.join(PAYLOAD_DIR, "PaperPet.exe")
+    shutil.move(os.path.join(PAYLOAD_DIR, "electron.exe"), paperpet_exe)
+    apply_icon(paperpet_exe)
 
     # 精简 locale 与多余版权文件以减小体积
     locales = os.path.join(PAYLOAD_DIR, "locales")

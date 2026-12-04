@@ -219,25 +219,46 @@ var PaperPetBridge = {
     return null;
   },
 
-  readerPage(reader, attachment) {
+  readerPageInfo(reader, attachment) {
     let page = 0;
+    let pageLabel = "";
+    let wins = [];
     try {
-      let win =
+      if (
         reader._internalReader &&
         reader._internalReader._primaryView &&
-        reader._internalReader._primaryView._iframeWindow;
-      page =
-        win &&
-        win.PDFViewerApplication &&
-        win.PDFViewerApplication.pdfViewer &&
-        win.PDFViewerApplication.pdfViewer.currentPageNumber;
+        reader._internalReader._primaryView._iframeWindow
+      ) {
+        wins.push(reader._internalReader._primaryView._iframeWindow);
+      }
     } catch (e) {}
+    try {
+      if (reader._iframeWindow) wins.push(reader._iframeWindow);
+    } catch (e) {}
+    for (let win of wins) {
+      if (!win) continue;
+      try {
+        let viewer = win.PDFViewerApplication && win.PDFViewerApplication.pdfViewer;
+        if (viewer && viewer.currentPageNumber) {
+          page = viewer.currentPageNumber;
+          if (viewer.currentPageLabel) pageLabel = String(viewer.currentPageLabel);
+          break;
+        }
+      } catch (e) {}
+    }
     if (!page) {
       try {
         page = attachment.getAttachmentLastPageIndex() + 1;
       } catch (e) {}
     }
-    return Number.isInteger(page) && page > 0 ? page : 0;
+    return {
+      page: Number.isInteger(page) && page > 0 ? page : 0,
+      pageLabel: pageLabel || (page ? String(page) : ""),
+    };
+  },
+
+  readerPage(reader, attachment) {
+    return this.readerPageInfo(reader, attachment).page;
   },
 
   async paperFromItem(item) {
@@ -449,38 +470,77 @@ var PaperPetBridge = {
       }
     } catch (e) {}
 
-    if (
+    let expectedPageCount = Number(meta && meta.pageCount) || 0;
+    let cacheMatches =
       meta &&
       meta.textFile === textFile &&
       (await IOUtils.exists(textFile)) &&
-      (!stat || (meta.mtime === stat.lastModified && meta.size === stat.size))
-    ) {
-      let text = await Zotero.File.getContentsAsync(textFile, "UTF-8");
-      return { text, pageCount: meta.pageCount || 0, file: textFile };
+      (!stat || (meta.mtime === stat.lastModified && meta.size === stat.size));
+
+    if (cacheMatches) {
+      let cachedText = await Zotero.File.getContentsAsync(textFile, "UTF-8");
+      let cachedPages = cachedText ? cachedText.split("\f").length : 0;
+      let paginationComplete = expectedPageCount > 1 ? cachedPages >= expectedPageCount : true;
+      // A large PDF cached as a single "page" almost certainly lost its form
+      // feeds; retry once through PDFWorker unless we already tried and failed.
+      let suspiciousLoss = cachedPages <= 1 && stat && stat.size > 150 * 1024 && !meta.workerTried;
+      if (cachedText && paginationComplete && !suspiciousLoss) {
+        return { text: cachedText, pageCount: cachedPages || expectedPageCount, file: textFile };
+      }
     }
 
+    // Prefer PDFWorker's per-page array so page numbers survive extraction.
     let text = "";
+    let pageCount = 0;
+    let fromWorker = false;
     try {
       if (attachment.isPDFAttachment && attachment.isPDFAttachment()) {
-        let cacheFile = "";
+        let result = null;
         try {
-          cacheFile = Zotero.Fulltext.getItemCacheFile(attachment).path;
+          result = await Zotero.PDFWorker.getFullText(attachment.id);
         } catch (e) {}
-        if (cacheFile && (await IOUtils.exists(cacheFile))) {
-          text = await Zotero.File.getContentsAsync(cacheFile, "UTF-8");
-        }
-        if (!text || !text.trim()) {
-          let result = await Zotero.PDFWorker.getFullText(attachment.id);
-          text = (result && (result.text || result.content)) || "";
-          if (result && result.pageCount) attachmentInfo.pageCount = result.pageCount;
+        if (result) {
+          let pages = Array.isArray(result.pages)
+            ? result.pages.map((p) => (typeof p === "string" ? p : (p && p.text) || ""))
+            : null;
+          if (pages && pages.length) {
+            text = pages.join("\f");
+            pageCount = pages.length;
+            fromWorker = true;
+          } else if (result.text || result.content) {
+            text = result.text || result.content || "";
+            pageCount = Number(result.pageCount) || text.split("\f").length;
+            fromWorker = true;
+          } else if (Number(result.pageCount)) {
+            pageCount = Number(result.pageCount);
+          }
         }
       }
     } catch (e) {
-      this.log("PDF text extraction failed: " + this.err(e));
+      this.log("PDFWorker getFullText failed: " + this.err(e));
+    }
+
+    // Fallback: Zotero fulltext cache file (may lack page breaks).
+    if (!text || !text.trim()) {
+      try {
+        if (attachment.isPDFAttachment && attachment.isPDFAttachment()) {
+          let cacheFile = "";
+          try {
+            cacheFile = Zotero.Fulltext.getItemCacheFile(attachment).path;
+          } catch (e) {}
+          if (cacheFile && (await IOUtils.exists(cacheFile))) {
+            text = await Zotero.File.getContentsAsync(cacheFile, "UTF-8");
+          }
+        }
+      } catch (e) {
+        this.log("fulltext cache read failed: " + this.err(e));
+      }
     }
 
     if (!text) text = "";
-    let pageCount = attachmentInfo.pageCount || text.split("\f").length;
+    if (!pageCount) pageCount = expectedPageCount || text.split("\f").length;
+    attachmentInfo.pageCount = pageCount;
+
     try {
       await Zotero.File.putContentsAsync(textFile, text, "UTF-8");
       await Zotero.File.putContentsAsync(
@@ -490,6 +550,9 @@ var PaperPetBridge = {
           mtime: stat ? stat.lastModified : 0,
           size: stat ? stat.size : 0,
           pageCount,
+          pages: text.split("\f").length,
+          paged: fromWorker || text.indexOf("\f") >= 0,
+          workerTried: true,
           chars: text.length,
           savedAt: Date.now(),
         }),
@@ -550,7 +613,10 @@ var PaperPetBridge = {
       if (!info) return;
 
       let currentReader = active || (reader && reader.itemID === item.id ? reader : null);
-      let page = currentReader ? this.readerPage(currentReader, item) : 0;
+      let pageInfo = currentReader
+        ? this.readerPageInfo(currentReader, item)
+        : { page: 0, pageLabel: "" };
+      let page = pageInfo.page;
       let selection = null;
       if (
         this.lastSelection &&
@@ -573,11 +639,7 @@ var PaperPetBridge = {
           ? {
               tabID: currentReader.tabID || "",
               page,
-              pageLabel: selection && selection.pageLabel
-                ? selection.pageLabel
-                : page
-                  ? String(page)
-                  : "",
+              pageLabel: pageInfo.pageLabel || (page ? String(page) : ""),
               selection,
             }
           : null,

@@ -100,6 +100,32 @@ function cleanPageText(text) {
   return value.replace(/\s+/g, " ").trim();
 }
 
+function approximatePageSplit(raw, pageCount) {
+  // Last-resort pagination when the extractor gave neither form feeds nor
+  // blank-line separators but we still know the real page count. Splits on
+  // sentence boundaries so pages stay readable; boundaries are approximate.
+  const text = String(raw || "");
+  const count = Math.max(1, Math.floor(Number(pageCount) || 0));
+  if (count <= 1 || !text) return [text];
+  const sentences = text.split(/(?<=[.!?。！？])\s+/).filter(Boolean);
+  if (sentences.length <= count) return [text];
+  const targetPerPage = Math.ceil(text.length / count);
+  const pages = [];
+  let buffer = [];
+  let length = 0;
+  for (const sentence of sentences) {
+    buffer.push(sentence);
+    length += sentence.length + 1;
+    if (length >= targetPerPage && pages.length < count - 1) {
+      pages.push(buffer.join(" "));
+      buffer = [];
+      length = 0;
+    }
+  }
+  if (buffer.length) pages.push(buffer.join(" "));
+  return pages.length > 1 ? pages : [text];
+}
+
 function splitPages(rawText, pageCountHint = 0) {
   const raw = String(rawText || "").replace(/\u0000/g, "");
   let rawPages = raw.split("\f");
@@ -107,6 +133,7 @@ function splitPages(rawText, pageCountHint = 0) {
     // Some extractors use a run of blank lines instead of form feeds.
     const byBlank = raw.split(/\n{4,}/);
     if (byBlank.length > 1) rawPages = byBlank;
+    else rawPages = approximatePageSplit(raw, pageCountHint);
   }
   const pages = rawPages
     .map((text, index) => ({
@@ -121,8 +148,8 @@ function splitPages(rawText, pageCountHint = 0) {
 function detectHeadings(pages) {
   const headings = [];
   const seen = new Set();
-  const sectionRe = /^(?:\d+(?:\.\d+){0,3}\.?\s+)?(Abstract|Introduction|Related Work|Background|Preliminaries|Problem Setup|Problem Formulation|Method(?:ology)?|Theory|Main Results?|Experiments?|Empirical (?:Results?|Evaluation)|Results?|Discussion|Conclusions?|Appendix|References|Proofs?)\b[.:]?$/i;
-  const numberedRe = /^(\d+(?:\.\d+){0,3})\.?\s+([A-Z][A-Za-z0-9,:\-–—()'&?! ]{2,72})$/;
+  const sectionRe = /^(?:\d+(?:\.\d+){0,3}\.?\s*[|｜:：\-–—]?\s*)?(Abstract|Introduction|Related Work|Background|Preliminaries|Problem Setup|Problem Formulation|Method(?:ology)?|Theory|Main Results?|Experiments?|Empirical (?:Results?|Evaluation)|Results?|Discussion|Conclusions?|Appendix|References|Proofs?)\b[.:]?$/i;
+  const numberedRe = /^(\d+(?:\.\d+){0,3})\.?\s*[|｜:：\-–—]?\s*([A-Z][A-Za-z0-9,:\-–—()'&?! ]{2,72})$/;
   const romanRe = /^([IVXLC]+)\.\s+([A-Z][A-Za-z0-9,:\-–—()'&?! ]{2,72})$/;
   const letterRe = /^([A-Z])\.\s+([A-Z][A-Za-z0-9,:\-–—()'&?! ]{2,72})$/;
   const theoremRe = /^(Theorem|Lemma|Proposition|Corollary|Definition|Assumption|Remark|Example)\s+\d+(?:\.\d+)*[.:]?/i;
@@ -252,7 +279,9 @@ function chunkPages(pages, target = 1800, overlap = 180) {
 function tokenize(text) {
   const value = String(text || "").toLowerCase();
   const matches =
-    value.match(/[a-z][a-z0-9'’\-]{1,}|[\u0370-\u03ff]{1,}|[\u4e00-\u9fff]{2,}/g) || [];
+    value.match(
+      /[a-z][a-z0-9'’\-]{1,}|\d+(?:\.\d+)+\b|[\u0370-\u03ff]{1,}|[\u4e00-\u9fff]{2,}/g,
+    ) || [];
   const tokens = [];
   for (let token of matches) {
     token = token.replace(/[’']s$/, "").replace(/^-+|-+$/g, "");
@@ -408,10 +437,92 @@ function usableSelection(selection, options = {}) {
   return { selection, dropped: null };
 }
 
+function escapeRegExp(value) {
+  return String(value || "").replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+function extractSectionRefs(question) {
+  const text = String(question || "");
+  const refs = [];
+  const push = (raw) => {
+    const value = String(raw || "")
+      .replace(/^§\s*/, "")
+      .replace(/\.$/, "")
+      .trim();
+    if (!/^\d+(?:\.\d+){1,3}$/.test(value)) return;
+    const head = Number(value.split(".")[0]);
+    if (!Number.isFinite(head) || head < 1 || head > 40) return;
+    if (!refs.includes(value)) refs.push(value);
+  };
+  let m;
+  const dotRe = /§?\s*(\d+(?:\.\d+){1,3})\s*(?:节|小节)?/g;
+  while ((m = dotRe.exec(text))) push(m[1]);
+  const zhRe = /第\s*(\d+(?:\.\d+){0,3})\s*(?:节|部分|章|小节)/g;
+  while ((m = zhRe.exec(text))) push(m[1]);
+  const enRe = /(?:section|sec\.?|chapter)\s*(\d+(?:\.\d+){0,3})/gi;
+  while ((m = enRe.exec(text))) push(m[1]);
+  return refs;
+}
+
+/**
+ * Locate the body text of a numbered section (e.g. "2.1") from the flat,
+ * concatenated page text. Returns the heading-to-next-heading slice so the
+ * model can read a section even when BM25 never surfaced it.
+ */
+function findSectionText(pages, ref) {
+  if (!ref || !Array.isArray(pages) || !pages.length) return null;
+  const merged = pages.map((p) => p.text).join("\n");
+  if (!merged) return null;
+  const refEsc = escapeRegExp(ref);
+  const level = ref.split(".").length;
+  const refHead = Number(ref.split(".")[0]);
+  // Heading start: the ref followed by a title starting with a capital letter
+  // or a CJK char, preceded by a boundary (start of text / whitespace / dot).
+  const startRe = new RegExp(
+    `(?:^|[\\s])${refEsc}\\.?\\s*(?:[|｜:：\\-–—]\\s*)?(?:[A-Z]|[\\u4e00-\\u9fff])`,
+  );
+  const sm = startRe.exec(merged);
+  if (!sm) return null;
+  const start = sm.index + (/^\s/.test(sm[0]) ? 1 : 0);
+  // End: next dotted heading whose level is <= this one and whose first
+  // number is not earlier (filters out decimals like "0.5" inside the body).
+  const after = merged.slice(start + ref.length);
+  const headRe = /(?:^|[\s])(\d+(?:\.\d+){1,3})\.?\s*(?:[|｜:：\-–—]\s*)?(?:[A-Z]|[\u4e00-\u9fff])/g;
+  let end = Math.min(merged.length, start + 6000);
+  let hm;
+  while ((hm = headRe.exec(after))) {
+    const n = hm[1];
+    if (n === ref) continue;
+    const nLevel = n.split(".").length;
+    const nHead = Number(n.split(".")[0]);
+    if (nLevel <= level && nHead >= refHead) {
+      end = start + ref.length + hm.index + (/^\s/.test(hm[0]) ? 1 : 0);
+      break;
+    }
+  }
+  let text = merged.slice(start, end).trim();
+  if (text.length < 20) return null;
+  if (text.length > 6500) text = text.slice(0, 6500) + " …";
+  let page = pages[0].page;
+  let acc = 0;
+  for (const p of pages) {
+    const len = p.text.length + 1;
+    if (start >= acc && start < acc + len) {
+      page = p.page;
+      break;
+    }
+    acc += len;
+  }
+  return { ref, text, page, start, end };
+}
+
 function pageContext(pages, pageNumber, radius = 1, maxChars = 7000) {
-  if (!pageNumber) return null;
-  const start = Math.max(1, pageNumber - radius);
-  const end = Math.min(pages.length, pageNumber + radius);
+  if (!Array.isArray(pages) || !pages.length) return null;
+  let n = Math.round(Number(pageNumber) || 0);
+  if (!Number.isFinite(n) || n <= 0) n = 1;
+  n = Math.min(pages.length, Math.max(1, n));
+  const start = Math.max(1, n - radius);
+  const end = Math.min(pages.length, n + radius);
   const selected = pages.filter((p) => p.page >= start && p.page <= end);
   if (!selected.length) return null;
   let text = "";
@@ -423,7 +534,7 @@ function pageContext(pages, pageNumber, radius = 1, maxChars = 7000) {
     }
     text += (text ? "\n\n" : "") + part;
   }
-  return { start, end, text };
+  return { start, end, text, requested: Number(pageNumber) || 0 };
 }
 
 function formatAuthors(paper) {
@@ -585,15 +696,28 @@ function buildUserContent({
   }
   const selectionContext = findSelectionContext(pages, selection);
   const pageCtx = pageContext(pages, page, 1, 6500);
+  const sectionRefs = extractSectionRefs(question);
+  let sectionHit = null;
+  if (pages.length && contextMode !== "full") {
+    for (const ref of sectionRefs) {
+      const hit = findSectionText(pages, ref);
+      if (hit) {
+        sectionHit = hit;
+        break;
+      }
+    }
+  }
   const chunks = [];
   let retrievalText = "";
 
   if (contextMode === "smart" && pages.length) {
     const index = new BM25Index(chunkPages(pages, 1700, 160));
     const query = expandQuery(
-      [question, selection?.text, paper?.title, paper?.abstract].filter(Boolean).join(" "),
+      [sectionRefs.join(" "), question, selection?.text, paper?.title, paper?.abstract]
+        .filter(Boolean)
+        .join(" "),
     );
-    const results = index.search(query, contextMode === "selection" ? 3 : 6);
+    const results = index.search(query, contextMode === "selection" ? 3 : sectionHit ? 3 : 6);
     const chosen = [];
     const usedPages = new Set();
     if (headings.length && contextMode !== "selection") {
@@ -649,6 +773,11 @@ function buildUserContent({
       `<current_page range="p.${pageCtx.start}-p.${pageCtx.end}">\n${pageCtx.text}\n</current_page>`,
     );
   }
+  if (sectionHit) {
+    sections.push(
+      `<section_excerpt ref="§${sectionHit.ref}" page="p.${sectionHit.page}">\n${sectionHit.text}\n</section_excerpt>`,
+    );
+  }
   if (retrievalText) {
     sections.push(`<retrieved_passages>\n${retrievalText}\n</retrieved_passages>`);
   }
@@ -672,6 +801,10 @@ function buildUserContent({
       selectionChars: selectionContext?.exactText ? selectionContext.exactText.length : 0,
       selectionWindowChars: selectionContext?.windowText ? selectionContext.windowText.length : 0,
       currentPage: page || null,
+      currentPageClamped: pageCtx ? pageCtx.start : null,
+      sectionRef: sectionHit ? sectionHit.ref : null,
+      sectionIncluded: Boolean(sectionHit),
+      sectionPage: sectionHit ? sectionHit.page : null,
       chunks: chunks.length,
       pages: chunks.map((c) => c.page),
       contextChars: context.length,
@@ -765,11 +898,15 @@ module.exports = {
   looksCorrupted,
   cleanAbstract,
   splitPages,
+  approximatePageSplit,
   detectHeadings,
   splitSentences,
   chunkPages,
   tokenize,
   BM25Index,
+  escapeRegExp,
+  extractSectionRefs,
+  findSectionText,
   findSelectionContext,
   usableSelection,
   pageContext,

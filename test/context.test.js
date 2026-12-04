@@ -4,11 +4,17 @@ const {
   cleanPageText,
   repairLegacyMojibake,
   splitPages,
+  approximatePageSplit,
   detectHeadings,
   chunkPages,
   BM25Index,
+  escapeRegExp,
+  extractSectionRefs,
+  findSectionText,
   findSelectionContext,
   usableSelection,
+  pageContext,
+  buildUserContent,
   buildMessages,
   cleanAbstract,
   SYSTEM_PROMPT,
@@ -181,4 +187,76 @@ test("cleanAbstract falls back to page text when metadata is corrupt", () => {
   const abstract = cleanAbstract(paper, pages);
   assert.match(abstract, /variational model/);
   assert.doesNotMatch(abstract, /铿/);
+});
+test("escapeRegExp escapes regex metacharacters", () => {
+  assert.equal(escapeRegExp("2.1(a)+"), "2\\.1\\(a\\)\\+");
+});
+
+test("approximatePageSplit divides flat text into the requested page count", () => {
+  const text = Array.from({ length: 180 }, (_, i) => `Sentence ${i} about statistics.`).join(" ");
+  const pages = approximatePageSplit(text, 9);
+  assert.equal(pages.length, 9);
+  assert.ok(pages.every((p) => p.length > 0));
+});
+
+test("splitPages approximates pages when only a page-count hint exists", () => {
+  const text = Array.from({ length: 180 }, (_, i) => `Sentence ${i} about modeling.`).join(" ");
+  const pages = splitPages(text, 6);
+  assert.equal(pages.length, 6);
+  assert.equal(pages[0].page, 1);
+  assert.equal(pages.at(-1).page, 6);
+});
+
+test("extractSectionRefs reads section numbers from Chinese and English", () => {
+  assert.deepEqual(extractSectionRefs("2.1节讲的是什么"), ["2.1"]);
+  assert.deepEqual(extractSectionRefs("第3.2节 和 §4.1.2"), ["3.2", "4.1.2"]);
+  assert.ok(extractSectionRefs("Section 5.3 details").includes("5.3"));
+  assert.equal(extractSectionRefs("阈值取 0.5 时怎样").length, 0);
+});
+
+test("findSectionText extracts a section body up to the next heading", () => {
+  const flat =
+    "1 Introduction start. 2 Related Work 2.1 Time series methods This reviews ARIMA and GARCH. " +
+    "2.2 Machine learning methods LSTM follows. 3 Method our approach.";
+  const pages = [{ page: 1, raw: "", text: flat }];
+  const hit = findSectionText(pages, "2.1");
+  assert.ok(hit);
+  assert.equal(hit.ref, "2.1");
+  assert.equal(hit.page, 1);
+  assert.match(hit.text, /ARIMA and GARCH/);
+  assert.doesNotMatch(hit.text, /LSTM follows/);
+  assert.equal(findSectionText(pages, "9.9"), null);
+});
+
+test("pageContext clamps invalid page numbers instead of returning null", () => {
+  const pages = splitPages("one\ftwo\fthree");
+  const zero = pageContext(pages, 0);
+  assert.ok(zero);
+  assert.equal(zero.start, 1);
+  const over = pageContext(pages, 99);
+  assert.ok(over);
+  assert.equal(over.end, 3);
+});
+
+test("buildUserContent injects a section excerpt for a section question", () => {
+  const flat =
+    "2 Related Work 2.1 Time series methods This reviews ARIMA and GARCH models. " +
+    "2.2 Machine learning LSTM follows.";
+  const pages = [{ page: 1, raw: "", text: flat }];
+  const built = buildUserContent({
+    paper: { title: "T" },
+    pages,
+    headings: [],
+    annotations: [],
+    selection: null,
+    page: 1,
+    question: "2.1节讲了什么",
+    mode: "general",
+    contextMode: "smart",
+    maxChars: 30000,
+  });
+  assert.match(built.content, /<section_excerpt ref="§2\.1"/);
+  assert.match(built.content, /<current_page/);
+  assert.equal(built.meta.sectionIncluded, true);
+  assert.equal(built.meta.sectionRef, "2.1");
 });

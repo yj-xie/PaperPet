@@ -85,7 +85,18 @@ def prepare_install_dir(path):
                     "目标文件夹不为空，且不像已有的 PaperPet 安装目录。"
                     "请选择空文件夹或新建文件夹。"
                 )
-            remove_tree(target)
+            if paperpet_is_running():
+                raise ValueError(
+                    "「纸读 PaperPet」正在运行，会占用安装目录里的文件。"
+                    "请先完全退出纸读（含托盘图标）后再安装。"
+                )
+            try:
+                remove_tree(target)
+            except OSError as error:
+                raise ValueError(
+                    "无法删除旧的安装目录，可能有文件被占用。"
+                    "请关闭纸读、Zotero 或正在浏览该文件夹的程序后重试。"
+                ) from error
     os.makedirs(target, exist_ok=True)
     return target
 
@@ -113,6 +124,27 @@ def zotero_is_running():
         return "zotero.exe" in (out.stdout or "").lower()
     except Exception:
         return False
+
+
+def paperpet_is_running():
+    try:
+        out = run_hidden(["tasklist", "/FI", "IMAGENAME eq PaperPet.exe", "/NH"])
+        return "paperpet.exe" in (out.stdout or "").lower()
+    except Exception:
+        return False
+
+
+def stop_paperpet():
+    """结束所有 PaperPet 进程，等待其释放安装目录文件。"""
+    try:
+        run_hidden(["taskkill", "/IM", "PaperPet.exe", "/F"])
+    except Exception:
+        return False
+    for _ in range(10):
+        if not paperpet_is_running():
+            return True
+        time.sleep(0.3)
+    return not paperpet_is_running()
 
 
 def find_zotero_profile():
@@ -255,7 +287,7 @@ def install_zotero_plugin():
 # --------------------------------------------------------------------------- #
 def remove_tree(path):
     if os.path.isdir(path):
-        shutil.rmtree(path, ignore_errors=True)
+        shutil.rmtree(path)
 
 
 def extract_payload(dest, on_member):
@@ -360,6 +392,8 @@ def write_registry(install_dir, uninstall_cmd):
 
 def perform_install(install_dir, want_plugin, post_status, post_progress):
     post_status("正在准备安装目录…")
+    if paperpet_is_running():
+        stop_paperpet()
     install_dir = prepare_install_dir(install_dir)
 
     post_status("正在解压应用文件（首次安装约需半分钟）…")
@@ -621,6 +655,18 @@ def run_gui():
         except ValueError as error:
             messagebox.showerror("安装路径无效", str(error))
             return
+        if paperpet_is_running():
+            if messagebox.askyesno(
+                "请先退出纸读",
+                "检测到「纸读 PaperPet」正在运行，它占用了安装目录里的文件，"
+                "直接安装会失败。\n\n选「是」：自动结束纸读进程并继续安装；\n"
+                "选「否」：取消安装，请手动退出纸读后重试。",
+            ):
+                if not stop_paperpet():
+                    messagebox.showerror("无法结束纸读", "请手动退出纸读 PaperPet 后重试。")
+                    return
+            else:
+                return
         state["install_dir"] = target
         install_btn.config(state="disabled")
         path_entry.config(state="disabled")

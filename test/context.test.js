@@ -260,3 +260,45 @@ test("buildUserContent injects a section excerpt for a section question", () => 
   assert.equal(built.meta.sectionIncluded, true);
   assert.equal(built.meta.sectionRef, "2.1");
 });
+function densePage(tag, len) {
+  let s = `[${tag}] `;
+  while (s.length < len) s += "method formula optimizer training. ";
+  return s.slice(0, len);
+}
+
+const GPU_SENTENCE =
+  "The entire network is trained using the AdamW optimizer on two NVIDIA RTX 4090 GPUs.";
+
+function gpuPages() {
+  return [
+    { page: 4, raw: "", text: densePage("p4", 5200) },
+    { page: 5, raw: "", text: `${densePage("p5-head", 1600)} ${GPU_SENTENCE} ${densePage("p5-tail", 1400)}` },
+    { page: 6, raw: "", text: densePage("p6", 2000) },
+  ];
+}
+
+test("pageContext keeps the whole current page even when the previous page is dense", () => {
+  const ctx = pageContext(gpuPages(), 5, 1, 8000);
+  assert.ok(ctx);
+  assert.equal(ctx.start, 4);
+  assert.equal(ctx.end, 6);
+  assert.match(ctx.text, /RTX 4090/);
+});
+
+test("full mode current_page is the whole current page, not a +/-1 truncated window", () => {
+  const built = buildUserContent({
+    paper: { title: "T" },
+    pages: gpuPages(),
+    headings: [],
+    annotations: [],
+    selection: null,
+    page: 5,
+    question: "训练用的 gpu 是什么",
+    mode: "general",
+    contextMode: "full",
+    maxChars: 42000,
+  });
+  assert.match(built.content, /<current_page range="p\.5-p\.5">/);
+  assert.match(built.content, /RTX 4090/);
+  assert.equal(built.meta.currentPageTruncated, false);
+});

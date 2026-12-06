@@ -36,7 +36,12 @@ const QUERY_EXPANSIONS = {
   偏差: "bias",
   估计: "estimation estimator",
   算法: "algorithm",
-  实验: "experiment",
+  实验: "experiment experimental setup implementation environment",
+  实验环境: "experiment experimental setup implementation environment",
+  环境: "environment setup implementation",
+  训练: "training train",
+  显卡: "gpu",
+  硬件: "hardware gpu",
   结果: "result",
   定义: "definition define",
   频带: "band bandwidth",
@@ -46,7 +51,8 @@ const QUERY_EXPANSIONS = {
   符号: "notation symbol",
   记号: "notation symbol",
   中心频率: "center frequency",
-  优化: "optimization optimize",
+  优化: "optimization optimize optimizer optimisation",
+  优化器: "optimizer optimisation",
   拉格朗日: "Lagrangian",
   维纳: "Wiener",
   傅里叶: "Fourier",
@@ -520,21 +526,80 @@ function pageContext(pages, pageNumber, radius = 1, maxChars = 7000) {
   if (!Array.isArray(pages) || !pages.length) return null;
   let n = Math.round(Number(pageNumber) || 0);
   if (!Number.isFinite(n) || n <= 0) n = 1;
-  n = Math.min(pages.length, Math.max(1, n));
+  const maxPage = pages.reduce((m, p) => Math.max(m, Number(p.page) || 0), 1);
+  n = Math.min(maxPage, Math.max(1, n));
   const start = Math.max(1, n - radius);
-  const end = Math.min(pages.length, n + radius);
-  const selected = pages.filter((p) => p.page >= start && p.page <= end);
-  if (!selected.length) return null;
-  let text = "";
-  for (const page of selected) {
-    const part = `[p.${page.page}] ${page.text}`;
-    if (text.length + part.length > maxChars) {
-      text += part.slice(0, Math.max(0, maxChars - text.length));
+  const end = Math.min(maxPage, n + radius);
+  const byPage = new Map();
+  for (const p of pages) byPage.set(p.page, p);
+  const current = byPage.get(n);
+  if (!current) return null;
+  // 当前页优先：先保证当前页完整，再用剩余预算向左右相邻页扩展，
+  // 避免前序页（如密集的方法页）把预算吃光、当前页后半被截掉。
+  const currentPart = `[p.${n}] ${current.text}`;
+  if (currentPart.length >= maxChars) {
+    return {
+      start,
+      end,
+      text: `${currentPart.slice(0, maxChars)} …`,
+      requested: Number(pageNumber) || 0,
+      truncated: true,
+    };
+  }
+  let truncated = false;
+  const remaining = maxChars - currentPart.length;
+  const leftBudget = Math.floor(remaining / 2);
+  const rightBudget = remaining - leftBudget;
+  const leftParts = [];
+  let leftUsed = 0;
+  for (let pn = n - 1; pn >= start; pn--) {
+    const page = byPage.get(pn);
+    if (!page) continue;
+    const full = `[p.${page.page}] ${page.text}`;
+    const room = leftBudget - leftUsed;
+    if (room <= 40) {
+      truncated = true;
       break;
     }
-    text += (text ? "\n\n" : "") + part;
+    if (full.length <= room) {
+      leftParts.unshift(`\n\n${full}`);
+      leftUsed += full.length + 2;
+    } else {
+      const keep = Math.max(40, room - 20);
+      leftParts.unshift(`\n\n[p.${page.page}] …${page.text.slice(Math.max(0, page.text.length - keep))}`);
+      leftUsed = leftBudget;
+      truncated = true;
+      break;
+    }
   }
-  return { start, end, text, requested: Number(pageNumber) || 0 };
+  const rightParts = [];
+  let rightUsed = 0;
+  for (let pn = n + 1; pn <= end; pn++) {
+    const page = byPage.get(pn);
+    if (!page) continue;
+    const full = `\n\n[p.${page.page}] ${page.text}`;
+    const room = rightBudget - rightUsed;
+    if (room <= 40) {
+      truncated = true;
+      break;
+    }
+    if (full.length <= room) {
+      rightParts.push(full);
+      rightUsed += full.length;
+    } else {
+      rightParts.push(`${full.slice(0, room)} …`);
+      rightUsed = rightBudget;
+      truncated = true;
+      break;
+    }
+  }
+  return {
+    start,
+    end,
+    text: leftParts.join("") + currentPart + rightParts.join(""),
+    requested: Number(pageNumber) || 0,
+    truncated,
+  };
 }
 
 function formatAuthors(paper) {
@@ -695,7 +760,11 @@ function buildUserContent({
     );
   }
   const selectionContext = findSelectionContext(pages, selection);
-  const pageCtx = pageContext(pages, page, 1, 6500);
+  // 当前页明细预算跟随总预算放大，但保底 8000、封顶 36000。
+  const pageWindowChars = Math.max(8000, Math.min(36000, Math.round(maxChars * 0.2)));
+  // full 模式的完整全文已在 system 的 FULL TEXT 中，这里只给当前页整页，
+  // 避免再用 ±1 的截断窗口与全文冲突、误导模型说“当前页只到 eq.N”。
+  const pageCtx = pageContext(pages, page, contextMode === "full" ? 0 : 1, pageWindowChars);
   const sectionRefs = extractSectionRefs(question);
   let sectionHit = null;
   if (pages.length && contextMode !== "full") {
@@ -802,6 +871,8 @@ function buildUserContent({
       selectionWindowChars: selectionContext?.windowText ? selectionContext.windowText.length : 0,
       currentPage: page || null,
       currentPageClamped: pageCtx ? pageCtx.start : null,
+      currentPageChars: pageCtx ? pageCtx.text.length : 0,
+      currentPageTruncated: pageCtx ? Boolean(pageCtx.truncated) : null,
       sectionRef: sectionHit ? sectionHit.ref : null,
       sectionIncluded: Boolean(sectionHit),
       sectionPage: sectionHit ? sectionHit.page : null,

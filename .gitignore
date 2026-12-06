@@ -32,3 +32,5 @@ coverage/
 installer/_build/
 __pycache__/
 *.pyc
+# release-only installer binaries (uploaded to GitHub Releases, not tracked in git)
+/*.exe

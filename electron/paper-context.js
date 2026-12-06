@@ -906,7 +906,7 @@ function buildMessages({
     mode: contextMode,
     maxChars: Math.round(maxChars * 0.75),
   });
-  const system = `${systemPrompt}\n\n${dossier}`;
+  const system = [systemPrompt, dossier].filter(Boolean).join("\n\n");
   const user = buildUserContent({
     paper,
     pages,

@@ -665,7 +665,7 @@ function wireBridge() {
   bridge.start(1000);
 }
 
-function buildConversationContext({ question, mode, includeSelection, config }) {
+function buildConversationContext({ question, mode, includeSelection, config, provider }) {
   const state = getBridgeState();
   const data = state?.data;
   const paper = data?.paper || null;
@@ -694,7 +694,8 @@ function buildConversationContext({ question, mode, includeSelection, config }) 
     history: saved.messages,
     contextMode: config.contextMode,
     maxChars: config.contextChars,
-    systemPrompt: SYSTEM_PROMPT,
+    // HiAgent 智能体的角色与规则统一由平台提示词提供，本地系统提示词只用于 OpenAI 兼容模式。
+    systemPrompt: provider === "hiagent" ? "" : SYSTEM_PROMPT,
     mode,
   });
   return {
@@ -1072,6 +1073,7 @@ function registerIpc() {
       mode,
       includeSelection: payload.includeSelection,
       config,
+      provider,
     });
     let image = null;
     if (payload.image) {

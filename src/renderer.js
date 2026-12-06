@@ -589,6 +589,21 @@
   const railDots = new Map();
   let railFrame = 0;
   let railCurrentFrame = 0;
+  let railPaintFrame = 0;
+
+  // 竖直 Dock「鱼眼」：静止聚中段；悬停某标记时以它的固定基准位置为中心局部展开、越近越长。
+  // 位置只由“被指标记”决定，不跟随鼠标实时坐标，避免整簇随指针漂移。
+  const RAIL = {
+    baseLen: 6, // 静止时长标记长度(px)
+    extraLen: 11, // 最近处额外拉长的长度(px)
+    pitchMax: 12, // 静止时相邻标记最大中心间距(px)
+    clusterSpan: 116, // 静止整簇目标跨度(px)，容器高 132 居中
+    gapExtra: 12, // 鱼眼时相邻间距最大额外撑开(px)
+    influence: 62, // 鱼眼影响半径(px)
+    hitRadius: 14, // 指针距最近标记超过此值则不展开
+  };
+  let railItems = []; // 顺序即提问顺序：{ dot, tick, id, index }
+  let railHoverIndex = -1; // 当前被指向的标记索引，-1 表示没有
 
   function railText(msg) {
     const raw = String(msg?.content || "").replace(/\s+/g, " ").trim();
@@ -660,25 +675,20 @@
         railDots.clear();
         els.chatRail.innerHTML = "";
       }
+      railItems = [];
+
+      railHoverIndex = -1;
       return;
     }
     els.chatRail.hidden = false;
-    const railRect = els.chatRail.getBoundingClientRect();
-    const scrollRect = els.chatScroll.getBoundingClientRect();
-    const total = Math.max(1, els.chatScroll.scrollHeight);
-    const pad = 8;
-    const usable = Math.max(12, railRect.height - pad * 2);
     const seen = new Set();
-    const positions = [];
+    railItems = [];
     questions.forEach((el, index) => {
       const msg = el._message;
       if (!msg) return;
       seen.add(msg.id);
       const dot = ensureRailDot(msg, index);
-      const box = el.getBoundingClientRect();
-      const center = box.top - scrollRect.top + els.chatScroll.scrollTop + box.height / 2;
-      const ratio = Math.min(1, Math.max(0, center / total));
-      positions.push({ dot, y: pad + ratio * usable });
+      railItems.push({ dot, tick: dot.querySelector(".chat-rail-tick"), id: msg.id, index });
     });
     for (const [id, dot] of railDots) {
       if (!seen.has(id)) {
@@ -686,24 +696,115 @@
         railDots.delete(id);
       }
     }
-    positions.sort((a, b) => a.y - b.y);
-    const gap = 7;
-    let last = -Infinity;
-    for (const item of positions) {
-      item.y = Math.max(item.y, last + gap);
-      last = item.y;
-    }
-    const overflow = last - (pad + usable);
-    if (overflow > 0) {
-      for (const item of positions) item.y = Math.max(pad, item.y - overflow);
-    }
-    for (const item of positions) {
-      const y = Math.round(Math.min(pad + usable, Math.max(pad, item.y)));
-      item.dot.style.top = `${y}px`;
-      item.dot.classList.toggle("is-top", y < 62);
-      item.dot.classList.toggle("is-bottom", y > railRect.height - 62);
-    }
+    paintRail();
     updateRailCurrent();
+  }
+
+  // 静止时相邻标记的中心间距：整簇跨度始终不超过 clusterSpan
+  function railStaticPitch(n) {
+    if (n <= 1) return 0;
+    return Math.max(4, Math.min(RAIL.pitchMax, RAIL.clusterSpan / (n - 1)));
+  }
+
+  function railStaticY(i, n, pitch, centerY) {
+    return centerY + (i - (n - 1) / 2) * pitch;
+  }
+
+  function applyRailItem(item, y, len, isHover) {
+    if (!item) return;
+    const H = els.chatRail.clientHeight || 132;
+    item.dot.style.transform = `translateY(${y.toFixed(2)}px)`;
+    item.tick.style.width = `${len.toFixed(2)}px`;
+    item.dot.classList.toggle("is-hover", !!isHover);
+    item.dot.classList.toggle("is-top", y < 24);
+    item.dot.classList.toggle("is-bottom", y > H - 24);
+  }
+
+  // 静止紧凑居中；悬停某标记时以它的固定基准位置为中心局部展开
+  function paintRail() {
+    if (!els.chatRail || els.chatRail.hidden) return;
+    const n = railItems.length;
+    if (!n) return;
+    const H = els.chatRail.clientHeight || 132;
+    const centerY = H / 2;
+    const pitch = railStaticPitch(n);
+    const hovered = railHoverIndex >= 0 && railHoverIndex < n;
+
+    if (!hovered) {
+      for (let i = 0; i < n; i++) {
+        applyRailItem(railItems[i], railStaticY(i, n, pitch, centerY), RAIL.baseLen, false);
+      }
+      return;
+    }
+
+    // 以被指标记的固定基准位置为锚点（不用鼠标实时坐标，避免整簇漂移）
+    const anchorY = railStaticY(railHoverIndex, n, pitch, centerY);
+    // 每项按到锚点的距离算权重：越近越大，平方衰减更集中于近端
+    const weights = new Array(n);
+    for (let i = 0; i < n; i++) {
+      const d = Math.abs(railStaticY(i, n, pitch, centerY) - anchorY);
+      let w = 1 - d / RAIL.influence;
+      w = Math.max(0, Math.min(1, w));
+      weights[i] = w * w;
+    }
+    // 相对锚点累加相邻间距，间隙随权重撑开（鱼眼展开）
+    const pos = new Array(n);
+    pos[0] = 0;
+    for (let i = 1; i < n; i++) {
+      pos[i] = pos[i - 1] + pitch + ((weights[i - 1] + weights[i]) / 2) * RAIL.gapExtra;
+    }
+    // 平移锚定：被指标记停在自己的固定基准位置，其余向两侧撑开
+    const shift = anchorY - pos[railHoverIndex];
+    for (let i = 0; i < n; i++) {
+      const isHover = i === railHoverIndex;
+      const len = RAIL.baseLen + weights[i] * RAIL.extraLen;
+      applyRailItem(railItems[i], pos[i] + shift, len, isHover);
+    }
+  }
+
+  function scheduleRailPaint() {
+    if (railPaintFrame) return;
+    railPaintFrame = requestAnimationFrame(() => {
+      railPaintFrame = 0;
+      paintRail();
+    });
+  }
+
+  function onRailMove(event) {
+    if (!railItems.length) return;
+    const rect = els.chatRail.getBoundingClientRect();
+    const py = event.clientY - rect.top;
+    const n = railItems.length;
+    const H = els.chatRail.clientHeight || 132;
+    const centerY = H / 2;
+    const pitch = railStaticPitch(n);
+    let best = -1;
+    let bestD = Infinity;
+    for (let i = 0; i < n; i++) {
+      const d = Math.abs(railStaticY(i, n, pitch, centerY) - py);
+      if (d < bestD) {
+        bestD = d;
+        best = i;
+      }
+    }
+    // 没对准任何标记：收起鱼眼
+    if (bestD > RAIL.hitRadius) {
+      if (railHoverIndex >= 0) {
+        railHoverIndex = -1;
+        scheduleRailPaint();
+      }
+      return;
+    }
+    // 仍停在同一个标记上：位置不重排，消除随鼠标移动的抖动
+    if (best === railHoverIndex) return;
+    railHoverIndex = best;
+    scheduleRailPaint();
+  }
+
+  function onRailLeave() {
+    if (railHoverIndex < 0) return;
+    railHoverIndex = -1;
+    scheduleRailPaint();
   }
 
   function scheduleRail() {
@@ -1579,6 +1680,10 @@
       .matchMedia?.("(prefers-color-scheme: dark)")
       ?.addEventListener?.("change", () => syncThemeButton());
     els.chatScroll.addEventListener("scroll", scheduleRailCurrent, { passive: true });
+    if (els.chatRail) {
+      els.chatRail.addEventListener("mousemove", onRailMove);
+      els.chatRail.addEventListener("mouseleave", onRailLeave);
+    }
     if ("ResizeObserver" in window) {
       const railObserver = new ResizeObserver(() => scheduleRail());
       railObserver.observe(els.chatList);

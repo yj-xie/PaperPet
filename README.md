@@ -116,19 +116,18 @@ The UI is in Chinese; all screenshots above come from a real session with a real
 ### One-click install (recommended)
 
 1. **Download.** Open [Releases](https://github.com/yj-xie/PaperPet/releases/latest) and download `PaperPet-1.0.2-Setup.exe` (~98 MB).
-2. **Quit Zotero completely.** Close the window and exit from the tray icon — the installer needs to write Zotero's plugin directory.
-3. **Run the installer.** It installs to `%LOCALAPPDATA%\Programs\PaperPet` by default (the location can be changed), creates desktop and Start-menu shortcuts, and installs the PaperPet Bridge into Zotero.
-4. **Configure a model.** Open PaperPet → **Settings → Model connection** → fill in Base URL, API key and model → click **Test connection**.
-5. **Start reading.** Reopen Zotero, open a PDF, select a sentence, and ask in PaperPet.
+2. **Run the installer.** It installs to `%LOCALAPPDATA%\Programs\PaperPet` by default (changeable), creates desktop and Start-menu shortcuts, and installs the PaperPet Bridge into Zotero. Zotero is handled automatically — even if it is running, the installer/PaperPet closes and relaunches it to finish the install.
+3. **Configure a model.** Open PaperPet → **Settings → Model connection** → fill in Base URL, API key and model → click **Test connection**.
+4. **Start reading.** Open a PDF, select a sentence, and ask in PaperPet.
 
 > The installer is not code-signed, so Windows may warn about an unknown publisher. Choose **More info → Run anyway**. Some security tools flag PyInstaller-packaged installers; add an exception if needed.
 
-> If Zotero is still running, the installer will prompt first. You can also install the app only, then use **Settings → Zotero bridge → Open plugin file** and finish in Zotero's **Tools → Plugins** manager.
+> Zotero is handled automatically: if it is running, the installer/PaperPet will close and relaunch it to complete the plugin install — no manual "install from file" needed.
 
-### Install the bridge manually
+### Bridge plugin notes
 
-- **Zotero running:** PaperPet **Settings → Zotero bridge → Open plugin file**, then in Zotero choose **Tools → Plugins → gear → Install Plugin From File…** and select `paperpet-bridge.xpi`.
-- **Zotero closed:** click **Install / update** in PaperPet, then reopen Zotero.
+- **Auto install / update:** PaperPet **Settings → Zotero bridge → Install / update**; if Zotero is running it is closed and relaunched automatically to complete the install.
+- **Manual install (fallback):** PaperPet **Settings → Zotero bridge → Open plugin file**, then in Zotero choose **Tools → Plugins → gear → Install Plugin From File…** and select `paperpet-bridge.xpi`.
 - **Direct download:** [`prebuilt/paperpet-bridge.xpi`](prebuilt/paperpet-bridge.xpi), also attached to the latest release.
 
 The bridge supports Zotero 7, 8 and 10, writes only local files, and never touches the network.

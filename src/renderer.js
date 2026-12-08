@@ -1170,13 +1170,21 @@
     try {
       const result = await api.installPlugin();
       if (result?.ok) {
-        toast("桥接插件已装好，请重新打开 Zotero", 4200);
-        els.pluginPath.textContent = `${result.target}\n重新打开 Zotero 后生效。`;
+        if (result.restarted) {
+          toast("已自动重启 Zotero，桥接插件装好了，稍候会自动连接", 5200);
+        } else {
+          toast("桥接插件已装好，请重新打开 Zotero", 4200);
+        }
+        els.pluginPath.textContent = `${result.target}\n${
+          result.restarted ? "Zotero 已重启，稍后自动生效。" : "重新打开 Zotero 后生效。"
+        }`;
         state.onboardingKey = "";
         renderOnboarding();
       } else if (result?.needsZoteroClosed) {
-        await api.revealPlugin();
-        toast("Zotero 正在运行。已打开插件文件，请在 Zotero 的“工具 → 插件”里从文件安装。", 6500);
+        toast(
+          result.error || "Zotero 正在运行且无法自动关闭，请手动完全退出后重试。",
+          6000,
+        );
         openSettings("bridge");
       } else {
         toast(result?.error || "安装失败，请查看设置里的手动安装说明", 4500);

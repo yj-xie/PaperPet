@@ -25,7 +25,7 @@ import uuid
 import winreg
 
 APP_NAME = "纸读 PaperPet"
-APP_VERSION = "1.0.1"
+APP_VERSION = "1.0.2"
 APP_PUBLISHER = "PaperPet"
 EXE_NAME = "PaperPet.exe"
 PLUGIN_ID = "paperpet@local"
@@ -168,6 +168,81 @@ def find_zotero_profile():
     return fallback
 
 
+def find_zotero_exe():
+    """定位 zotero.exe：优先运行进程路径，其次 zotero:// 协议注册表，最后常见安装位置兜底。"""
+    try:
+        out = run_hidden(
+            ["wmic", "process", "where", "name='zotero.exe'", "get", "ExecutablePath", "/value"]
+        )
+        match = re.search(r"ExecutablePath=(.+)", out.stdout or "")
+        if match:
+            candidate = match.group(1).strip()
+            if candidate and os.path.exists(candidate):
+                return candidate
+    except Exception:
+        pass
+    for hive, sub in (
+        (winreg.HKEY_CLASSES_ROOT, r"zotero\shell\open\command"),
+        (winreg.HKEY_CURRENT_USER, r"Software\Classes\zotero\shell\open\command"),
+    ):
+        try:
+            with winreg.OpenKey(hive, sub) as key:
+                value, _ = winreg.QueryValueEx(key, "")
+            match = re.search(r'"([^"]+zotero\.exe)"', value, re.IGNORECASE) or re.search(
+                r"([A-Za-z]:\\[^\"]*zotero\.exe)", value, re.IGNORECASE
+            )
+            if match and os.path.exists(match.group(1)):
+                return match.group(1)
+        except Exception:
+            pass
+    for base in (
+        os.environ.get("ProgramFiles"),
+        os.environ.get("ProgramFiles(x86)"),
+        os.environ.get("LOCALAPPDATA"),
+    ):
+        if base:
+            candidate = os.path.join(base, "Zotero", "zotero.exe")
+            if os.path.exists(candidate):
+                return candidate
+    return None
+
+
+def wait_zotero_exit(timeout_seconds):
+    deadline = time.time() + timeout_seconds
+    while time.time() < deadline:
+        if not zotero_is_running():
+            return True
+        time.sleep(0.3)
+    return not zotero_is_running()
+
+
+def close_zotero():
+    """优雅关闭 Zotero，超时再强制结束；返回是否已完全退出。"""
+    if not zotero_is_running():
+        return True
+    try:
+        run_hidden(["taskkill", "/IM", "zotero.exe"])
+    except Exception:
+        pass
+    if wait_zotero_exit(8):
+        return True
+    try:
+        run_hidden(["taskkill", "/IM", "zotero.exe", "/F", "/T"])
+    except Exception:
+        pass
+    return wait_zotero_exit(4)
+
+
+def launch_zotero(exe):
+    if not exe or not os.path.exists(exe):
+        return False
+    try:
+        subprocess.Popen([exe], close_fds=True)
+        return True
+    except Exception:
+        return False
+
+
 def extension_entry(xpi_path):
     file_uri = "file:///" + xpi_path.replace("\\", "/")
     return {
@@ -236,18 +311,26 @@ def install_zotero_plugin():
     xpi = resource_path("paperpet-bridge.xpi")
     if not os.path.exists(xpi):
         return {"ok": False, "error": "安装包内缺少桥接插件文件 (paperpet-bridge.xpi)。"}
-    if zotero_is_running():
-        return {
-            "ok": False,
-            "needsClosed": True,
-            "error": "检测到 Zotero 正在运行。请完全退出 Zotero（含系统托盘图标）后重试。",
-        }
     profile = find_zotero_profile()
     if not profile or not os.path.isdir(profile):
         return {
             "ok": False,
             "error": "未找到 Zotero 配置目录。请确认已安装 Zotero 7 及以上版本，并至少启动过一次。",
         }
+
+    # Zotero 运行时会覆盖 extensions.json，导致写入无效。这里自动关闭 Zotero，
+    # 装好后再自动重新打开，整个安装无需用户手动干预。
+    was_running = zotero_is_running()
+    zotero_exe = find_zotero_exe() if was_running else None
+    if was_running:
+        if not close_zotero():
+            return {
+                "ok": False,
+                "needsClosed": True,
+                "error": "无法自动关闭 Zotero，请手动完全退出（含系统托盘图标）后重试。",
+            }
+        time.sleep(0.8)
+
     try:
         ext_dir = os.path.join(profile, "extensions")
         os.makedirs(ext_dir, exist_ok=True)
@@ -261,6 +344,8 @@ def install_zotero_plugin():
                 with open(registry, "r", encoding="utf-8") as handle:
                     data = json.load(handle)
             except Exception:
+                if was_running:
+                    launch_zotero(zotero_exe or find_zotero_exe())
                 return {"ok": False, "error": "Zotero 的插件索引无法解析，请手动安装。"}
             shutil.copyfile(registry, registry + ".paperpet.bak")
 
@@ -277,8 +362,15 @@ def install_zotero_plugin():
         data["addons"] = addons
         with open(registry, "w", encoding="utf-8") as handle:
             json.dump(data, handle, ensure_ascii=False, separators=(",", ":"))
-        return {"ok": True, "target": target, "profile": profile}
+
+        restarted = False
+        if was_running:
+            time.sleep(0.4)
+            restarted = launch_zotero(zotero_exe or find_zotero_exe())
+        return {"ok": True, "target": target, "profile": profile, "restarted": restarted}
     except Exception as error:  # noqa: BLE001
+        if was_running:
+            launch_zotero(zotero_exe or find_zotero_exe())
         return {"ok": False, "error": "插件安装失败：%s" % error}
 
 
@@ -673,16 +765,8 @@ def run_gui():
         browse_btn.config(state="disabled")
         close_btn.config(state="disabled")
         progress.config(value=0)
-        # 默认自动安装 Zotero 桥接插件；仅当 Zotero 正在运行（会占用配置文件）时才询问。
-        if zotero_is_running():
-            want_plugin = messagebox.askyesno(
-                "请先关闭 Zotero",
-                "检测到 Zotero 正在运行。为保证桥接插件自动安装成功，请先完全退出 Zotero"
-                "（含系统托盘图标）。\n\n已完全退出？\n\n选“是”：继续安装 PaperPet 并自动装插件；\n"
-                "选“否”：仅安装 PaperPet，稍后再装插件。",
-            )
-        else:
-            want_plugin = True
+        # 自动安装 Zotero 桥接插件；若 Zotero 正在运行，安装中会自动关闭并重新打开它。
+        want_plugin = True
         threading.Thread(target=worker, args=(want_plugin,), daemon=True).start()
 
     install_btn.config(command=start_install)
@@ -707,7 +791,15 @@ def run_gui():
                     close_btn.config(state="normal")
                     plugin = result.get("plugin")
                     if plugin and plugin.get("ok"):
-                        msg = "安装完成！\n\nPaperPet 已安装到：\n%s\n\nZotero 桥接插件已安装，重新打开 Zotero 即可生效。" % result["install_dir"]
+                        tail = (
+                            "安装期间已自动重启 Zotero"
+                            if plugin.get("restarted")
+                            else "重新打开 Zotero 即可生效"
+                        )
+                        msg = "安装完成！\n\nPaperPet 已安装到：\n%s\n\nZotero 桥接插件已安装，%s。" % (
+                            result["install_dir"],
+                            tail,
+                        )
                     elif plugin and plugin.get("needsClosed"):
                         msg = "PaperPet 已安装完成。\n\n但 Zotero 正在运行，插件未安装。\n请完全退出 Zotero 后，重新运行本安装程序并仅安装插件，或在 PaperPet 设置中再点安装。"
                     elif plugin:

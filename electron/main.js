@@ -3,7 +3,7 @@
 const path = require("path");
 const fs = require("fs");
 const crypto = require("crypto");
-const { execFileSync } = require("child_process");
+const { execFileSync, execFile, spawn } = require("child_process");
 const {
   app,
   BrowserWindow,
@@ -60,6 +60,7 @@ const argv = process.argv.slice(1);
 const isDemo = argv.includes("--demo");
 const screenshotArg = argv.find((arg) => arg === "--screenshot" || arg.startsWith("--screenshot="));
 const isScreenshot = Boolean(screenshotArg);
+
 
 let mainWindow = null;
 let tray = null;
@@ -1377,12 +1378,94 @@ function findZoteroProfile() {
   }
 }
 
+function runCmd(file, args) {
+  return new Promise((resolve) => {
+    execFile(file, args, { encoding: "utf8", windowsHide: true }, (error, stdout) => {
+      resolve({ ok: !error, stdout: stdout || "" });
+    });
+  });
+}
+
+async function zoteroIsRunningAsync() {
+  if (process.platform !== "win32") return false;
+  const { stdout } = await runCmd("tasklist", ["/FI", "IMAGENAME eq zotero.exe", "/NH"]);
+  return /zotero\.exe/i.test(stdout);
+}
+
+async function findZoteroExe() {
+  const candidates = [];
+  // 1) 正在运行的进程路径最准确。
+  const wmic = await runCmd("wmic", [
+    "process",
+    "where",
+    "name='zotero.exe'",
+    "get",
+    "ExecutablePath",
+    "/value",
+  ]);
+  const m = wmic.stdout.match(/ExecutablePath=(.+)/i);
+  if (m && m[1].trim()) candidates.push(m[1].trim());
+  // 2) Zotero 注册的 zotero:// 协议处理器。
+  for (const key of [
+    "HKCR\\zotero\\shell\\open\\command",
+    "HKCU\\Software\\Classes\\zotero\\shell\\open\\command",
+  ]) {
+    const reg = await runCmd("reg", ["query", key, "/ve"]);
+    const hit =
+      reg.stdout.match(/"([^"]+zotero\.exe)"/i) ||
+      reg.stdout.match(/([A-Za-z]:\\[^\r\n"]*zotero\.exe)/i);
+    if (hit && hit[1]) candidates.push(hit[1]);
+  }
+  // 3) 常见安装位置兜底。
+  candidates.push(
+    path.join(process.env.ProgramFiles || "C:\\Program Files", "Zotero", "zotero.exe"),
+    path.join(process.env["ProgramFiles(x86)"] || "C:\\Program Files (x86)", "Zotero", "zotero.exe"),
+    path.join(process.env.LOCALAPPDATA || "", "Zotero", "zotero.exe"),
+  );
+  for (const candidate of candidates) {
+    try {
+      if (candidate && fs.existsSync(candidate)) return candidate;
+    } catch (error) {}
+  }
+  return null;
+}
+
+async function waitZoteroExit(timeoutMs) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (!(await zoteroIsRunningAsync())) return true;
+    await new Promise((resolve) => setTimeout(resolve, 300));
+  }
+  return !(await zoteroIsRunningAsync());
+}
+
+async function closeZotero() {
+  if (!(await zoteroIsRunningAsync())) return true;
+  // 先礼貌关闭窗口，让 Zotero 自行保存并退出。
+  await runCmd("taskkill", ["/IM", "zotero.exe"]);
+  if (await waitZoteroExit(8000)) return true;
+  // 兜底强杀。
+  await runCmd("taskkill", ["/IM", "zotero.exe", "/F", "/T"]);
+  return waitZoteroExit(4000);
+}
+
+function launchZotero(exe) {
+  if (!exe || !fs.existsSync(exe)) return false;
+  try {
+    const child = spawn(exe, [], { detached: true, stdio: "ignore" });
+    child.unref();
+    return true;
+  } catch (error) {
+    return false;
+  }
+}
+
 function extensionEntry(profileDir, xpi) {
   const fileUri = "file:///" + xpi.replace(/\\/g, "/");
   return {
     id: "paperpet@local",
     syncGUID: `{${crypto.randomUUID()}}`,
-    version: "1.0.0",
+    version: app.getVersion(),
     type: "extension",
     loader: null,
     updateURL: null,
@@ -1512,17 +1595,10 @@ function readClipboardImage() {
   };
 }
 
-function installPlugin() {
+async function installPlugin() {
   const xpi = pluginXpiPath();
   if (!fs.existsSync(xpi)) {
     return { ok: false, error: "找不到桥接插件文件，请先运行 pnpm build:plugin。" };
-  }
-  if (zoteroIsRunning()) {
-    return {
-      ok: false,
-      needsZoteroClosed: true,
-      error: "请先完全退出 Zotero（托盘里也要退出），再点安装。装好后重新打开 Zotero 即可。",
-    };
   }
   const profileDir = findZoteroProfile();
   if (!profileDir || !fs.existsSync(profileDir)) {
@@ -1531,6 +1607,25 @@ function installPlugin() {
       error: "没有找到 Zotero 配置目录。请按 README 在 Zotero 的插件管理器里手动安装。",
     };
   }
+
+  // Zotero 运行时会覆盖 extensions.json，导致写入无效。这里自动关闭 Zotero，
+  // 装好后再自动重新打开，用户只需点一次「一键安装 / 更新」。
+  const wasRunning = await zoteroIsRunningAsync();
+  let zoteroExe = null;
+  if (wasRunning) {
+    zoteroExe = await findZoteroExe();
+    const closed = await closeZotero();
+    if (!closed) {
+      return {
+        ok: false,
+        needsZoteroClosed: true,
+        error: "无法自动关闭 Zotero，请手动完全退出（含托盘图标）后重试。",
+      };
+    }
+    // 等待文件句柄释放。
+    await new Promise((resolve) => setTimeout(resolve, 800));
+  }
+
   try {
     const extDir = path.join(profileDir, "extensions");
     fs.mkdirSync(extDir, { recursive: true });
@@ -1543,6 +1638,7 @@ function installPlugin() {
       try {
         data = JSON.parse(fs.readFileSync(registry, "utf8"));
       } catch (error) {
+        if (wasRunning) launchZotero(zoteroExe || (await findZoteroExe()));
         return { ok: false, error: "Zotero 的插件索引无法解析，请手动安装。" };
       }
       fs.copyFileSync(registry, registry + ".paperpet.bak");
@@ -1552,13 +1648,23 @@ function installPlugin() {
     );
     data.addons.push(extensionEntry(profileDir, target));
     fs.writeFileSync(registry, JSON.stringify(data, null, 0), "utf8");
+
+    let restarted = false;
+    if (wasRunning) {
+      await new Promise((resolve) => setTimeout(resolve, 400));
+      restarted = launchZotero(zoteroExe || (await findZoteroExe()));
+    }
     return {
       ok: true,
       target,
       profileDir,
-      message: "已安装 PaperPet Bridge。重新打开 Zotero 即可生效。",
+      restarted,
+      message: restarted
+        ? "已自动重启 Zotero，PaperPet Bridge 装好了，稍候会自动连接。"
+        : "已安装 PaperPet Bridge。重新打开 Zotero 即可生效。",
     };
   } catch (error) {
+    if (wasRunning) launchZotero(zoteroExe || (await findZoteroExe()));
     return { ok: false, error: `安装失败：${error.message}` };
   }
 }
@@ -1756,8 +1862,8 @@ async function init() {
 }
 
 if (argv.includes("--install-bridge")) {
-  app.whenReady().then(() => {
-    const result = installPlugin();
+  app.whenReady().then(async () => {
+    const result = await installPlugin();
     console.log("[install-bridge]", JSON.stringify(result));
     app.exit(result.ok ? 0 : 1);
   });

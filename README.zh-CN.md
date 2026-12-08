@@ -4,7 +4,7 @@
 
 > 会陪你读论文的桌宠。知道你在 Zotero 里读哪一篇，能就正文、公式、假设和推导回答你的疑惑。
 
-纸读是一个 **Windows 桌面悬浮窗**：平时是一只趴在屏幕角落的小纸宠，点开就是一个论文研读面板。它通过一个轻量 Zotero 插件读取当前打开的 PDF、所在页码、选中文字、高亮和全文，再把这些上下文交给 DeepSeek（或任意 OpenAI 兼容接口），也可以交给在华为云 HiAgent 上发布的智能体，做精读问答。
+纸读是一个 **Windows 桌面悬浮窗**：平时是一只趴在屏幕角落的小纸宠，点开就是一个论文研读面板。它通过一个轻量 Zotero 插件读取当前打开的 PDF、所在页码、选中文字、高亮和全文，再把这些上下文交给 DeepSeek（或任意 OpenAI 兼容接口），也可以交给在火山引擎 HiAgent 上发布的智能体，做精读问答。
 
 针对 **统计学、概率论、机器学习理论、应用数学** 的英文论文设计：回答会标注页码/章节、区分 definition / assumption / theorem、逐步展开推导、用 LaTeX 渲染公式，并在上下文不足时明确说“论文这里没有写”。
 
@@ -55,7 +55,7 @@
 
 > 也支持环境变量 `DEEPSEEK_API_KEY`（设置里的 `keySource` 会显示“环境变量”）。
 
-> 想用华为云 **HiAgent 智能体**？在“模型连接”里把 **模型来源** 切到“HiAgent 智能体”，填 API 地址、Apikey 和 UserID 即可，详见下文“模型接入”。
+> 想用火山引擎 **HiAgent 智能体**？在“模型连接”里把 **模型来源** 切到“HiAgent 智能体”，填 API 地址、Apikey 和 UserID 即可，详见下文“模型接入”。
 
 ### 3. 安装 Zotero 桥接
 
@@ -140,7 +140,7 @@
 「设置 → 模型连接」顶部有 **模型来源** 开关，两套配置各自独立保存，可随时切回。
 
 - **OpenAI 兼容接口**（默认）：填 Base URL、API Key、模型；DeepSeek、学校网关、Ollama 等兼容地址都行。Key 用 Windows DPAPI 加密，也可用环境变量 `DEEPSEEK_API_KEY`。
-- **HiAgent 智能体**（华为云 HiAgent 上发布的应用）：
+- **HiAgent 智能体**（火山引擎 HiAgent 上发布的应用）：
   - **API 地址**：填智能体预览页给出的 `apiurl`；如果缺少 `/api/proxy/api/v1`，纸读会自动补全。
   - **Apikey**：在智能体预览页打开“API 访问”后获取，与 OpenAI Key 分开加密保存，也可用环境变量 `HIAGENT_API_KEY`。
   - **UserID**：1–20 个字符，作为调用 API 的用户标识。

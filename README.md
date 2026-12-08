@@ -18,7 +18,7 @@ A lightweight Zotero plugin tells PaperPet:
 - your highlights and annotations,
 - the extracted full text.
 
-PaperPet turns that into a compact context window and sends it to DeepSeek or any OpenAI-compatible API, or to a **HiAgent agent** you publish on Huawei Cloud. Answers cite pages/sections, separate **definition / assumption / theorem / lemma**, derive steps with justifications, and render math with KaTeX.
+PaperPet turns that into a compact context window and sends it to DeepSeek or any OpenAI-compatible API, or to a **HiAgent agent** you publish on Volcengine. Answers cite pages/sections, separate **definition / assumption / theorem / lemma**, derive steps with justifications, and render math with KaTeX.
 
 ![PaperPet panel](docs/screenshot.png)
 
@@ -132,7 +132,7 @@ Screenshot image data is not exported, to keep the file compact; a turn that had
 Settings → **Model connection** has a **Provider** switch. The two backends are configured independently, so you can switch back at any time.
 
 - **OpenAI-compatible** (default). Fill in a Base URL, API Key, and model; any `/v1` endpoint works (DeepSeek, a gateway, or Ollama). The key is encrypted with Windows DPAPI, or read from `DEEPSEEK_API_KEY`.
-- **HiAgent agent** — for an agent published on Huawei Cloud HiAgent:
+- **HiAgent agent** — for an agent published on Volcengine HiAgent:
   - **API URL** — the `apiurl` shown on the agent preview page. PaperPet appends `/api/proxy/api/v1` automatically if it is missing.
   - **Apikey** — from the agent's **API access** switch. It is encrypted separately from the OpenAI key, or read from `HIAGENT_API_KEY`.
   - **UserID** — 1–20 characters; the caller identity used in API requests.

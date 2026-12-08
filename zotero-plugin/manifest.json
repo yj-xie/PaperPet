@@ -13,7 +13,7 @@
     "zotero": {
       "id": "paperpet@local",
       "strict_min_version": "7.0",
-      "strict_max_version": "*"
+      "strict_max_version": "10.0.*"
     }
   }
 }

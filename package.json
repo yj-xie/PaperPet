@@ -9,11 +9,11 @@
   "private": true,
   "repository": {
     "type": "git",
-    "url": "https://github.com/21aQ/PaperPet.git"
+    "url": "https://github.com/yj-xie/PaperPet.git"
   },
-  "homepage": "https://github.com/21aQ/PaperPet",
+  "homepage": "https://github.com/yj-xie/PaperPet",
   "bugs": {
-    "url": "https://github.com/21aQ/PaperPet/issues"
+    "url": "https://github.com/yj-xie/PaperPet/issues"
   },
   "keywords": [
     "zotero",

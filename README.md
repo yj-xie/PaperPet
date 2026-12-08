@@ -1,274 +1,358 @@
-# 纸读 PaperPet
+<p align="center">
+  <img src="assets/icon-256.png" width="104" alt="PaperPet" />
+</p>
 
-**English** | [简体中文](README.zh-CN.md)
+<h1 align="center">PaperPet · 纸读</h1>
 
-> A desktop pet that reads papers with you. It knows which PDF you have open in Zotero, and answers questions about the text, formulas, assumptions, and derivations.
+<p align="center">
+  <b>A desktop pet that reads papers with you.</b><br />
+  It knows which PDF you have open in Zotero — and can explain the text, formulas, assumptions and derivations.
+</p>
 
-![Platform](https://img.shields.io/badge/platform-Windows-2f5f8a)
-![Zotero](https://img.shields.io/badge/Zotero-7%20%7C%208%20%7C%2010-6f9d8b)
-![Electron](https://img.shields.io/badge/Electron-37-22303a)
-![License](https://img.shields.io/badge/license-MIT-c59b4a)
+<p align="center">
+  <a href="https://github.com/yj-xie/PaperPet/releases/latest"><b>⬇ Download for Windows</b></a>
+  &nbsp;·&nbsp;
+  <a href="#features">Features</a>
+  &nbsp;·&nbsp;
+  <a href="#quick-start">Quick start</a>
+  &nbsp;·&nbsp;
+  <a href="#model-providers">Model providers</a>
+  &nbsp;·&nbsp;
+  <a href="#how-it-works">How it works</a>
+  &nbsp;·&nbsp;
+  <a href="README.zh-CN.md">简体中文</a>
+</p>
 
-PaperPet is a **floating Windows desktop companion** for reading English research papers in statistics, probability, machine learning theory, and applied mathematics. It sits in the corner of your screen as a small paper spirit. Click it to open a study panel.
+<p align="center">
+  <a href="https://github.com/yj-xie/PaperPet/releases/latest"><img src="https://img.shields.io/github/v/release/yj-xie/PaperPet?style=flat-square&color=2f5f8a&label=release" alt="Release" /></a>
+  <img src="https://img.shields.io/badge/platform-Windows%2010%2F11-2f5f8a?style=flat-square" alt="Platform" />
+  <img src="https://img.shields.io/badge/Zotero-7%20%7C%208%20%7C%2010-6f9d8b?style=flat-square" alt="Zotero" />
+  <img src="https://img.shields.io/badge/Electron-37-22303a?style=flat-square" alt="Electron" />
+  <img src="https://img.shields.io/badge/license-MIT-c59b4a?style=flat-square" alt="MIT" />
+</p>
 
-A lightweight Zotero plugin tells PaperPet:
+<p align="center">
+  <img src="docs/hero-carbon-question.png" width="400" alt="PaperPet answering a question about a real paper" />
+  <br />
+  <sub><b>Real session</b> — “Predictability and causal identification of carbon prices using interpretable machine learning”.<br />The fisheye question rail is hovering question 5, expanding locally to preview it.</sub>
+</p>
 
-- which paper you are reading,
-- the current page and text selection,
-- your highlights and annotations,
-- the extracted full text.
+---
 
-PaperPet turns that into a compact context window and sends it to DeepSeek or any OpenAI-compatible API, or to a **HiAgent agent** you publish on Volcengine. Answers cite pages/sections, separate **definition / assumption / theorem / lemma**, derive steps with justifications, and render math with KaTeX.
+> PaperPet sits in a corner of your screen as a small paper spirit; click it and it opens a reading panel. It does not take over your PDF reader, and it does not require uploading the paper anywhere — Zotero stays as it is, and PaperPet reads alongside.
 
-![PaperPet panel](docs/screenshot.png)
+## What it is
 
-![Formula explanation](docs/screenshot-formula.png)
+PaperPet is a **floating Windows companion** for English research papers in statistics, probability, machine-learning theory and applied mathematics.
+
+A lightweight Zotero bridge tells it:
+
+- which paper you are reading — title, authors, year, venue, page count;
+- the current page and its text;
+- your exact selection and the ±2,500-character window around it;
+- your highlights and annotations;
+- the extracted, page-split full text.
+
+PaperPet turns that into a bounded context window and sends it to **DeepSeek or any OpenAI-compatible API**, or to a **HiAgent agent published on Volcengine**. Answers cite pages and sections, distinguish definition / assumption / theorem / lemma, unfold derivations with justifications, and render math with KaTeX.
 
 ## Features
 
-- **Knows your current paper.** Switch PDFs in Zotero and the pet follows. Title, authors, year, venue, page count, and highlights are shown on the paper card.
-- **Selection-aware questions.** Double-click or drag-select text in the PDF; a `p.X selection` chip appears. The exact selection is sent as `<selected_text exact="true">`; the surrounding ±2500-character window is sent separately as `<selection_context>` so the model cannot mistake context for the selection. A selection from another PDF attachment, or a stale selection after the reader has left its page, is dropped.
-- **Retrieval over the whole paper.** The extracted text is split by page, section headings are detected (Roman/numbered/lettered), and a BM25 index finds the most relevant passages. Chinese questions are expanded with English terminology (e.g. 约束 → constraint, 残差 → residual).
-- **Screenshot OCR for formulas.** Press `Win+Shift+S`, then `Ctrl+V` in PaperPet (or click the image button / **Explain screenshot** chip). The image is previewed and sent to a vision model, which first transcribes the formula to LaTeX and then explains it. This is the fallback for PDFs whose math glyphs have no usable Unicode mapping.
-- **Intuition first for complex math.** For multi-sum/integral/expectation/norm/constrained-optimization formulas, the assistant starts with a short everyday analogy or low-dimensional example before the formal derivation. You do not have to ask "give me an example" every time.
-- **Resizable panel with proportional type.** Drag any edge or corner (360×520 to 760×1000). Font size scales with the window from about 0.9× to 1.35×, and the size is remembered.
-- **Streaming LaTeX answers.** Markdown + KaTeX render while the answer streams. Reasoning tokens can be shown in a collapsible block.
-- **Pluggable model backend.** Switch between an OpenAI-compatible API and a **HiAgent agent** in settings. HiAgent keeps one platform-side conversation per paper, streams answers (with reasoning), supports stop, and stores its Apikey separately from the OpenAI key.
-- **Per-paper history.** Conversations are stored by paper and restored when you switch back.
-- **Export conversations.** The title-bar export button saves the current paper's Q&A as Markdown or JSON, or copies Markdown to the clipboard. Exported Markdown includes paper metadata and turn numbers for later review, note-taking, or further analysis. Image data is not embedded; turns with screenshots are marked.
-- **Question rail.** As soon as a paper has more than one question, a slim tick rail appears along the right edge of the chat: one tick per question. Hover a tick to read the question, click it to jump back to that turn, and the tick for the question you are currently looking at stays highlighted.
-- **One-click day / night.** The sun / moon button in the title bar flips between the paper-light theme and the dark reading theme, and the choice is remembered. Settings still offers System / light / dark.
-- **Desktop-pet behavior.** Transparent, frameless, always-on-top, draggable, tray icon, global `Ctrl+Alt+P` show/hide, collapse into a small pet.
-- **Privacy controls.** The API key is encrypted with Windows DPAPI; the Zotero plugin only writes local JSON and never makes network requests. Choose **Smart / Full text / Selection only** context modes.
+### Follows the paper
 
-![Screenshot explanation](docs/screenshot-image.png)
+- 📄 **Current-paper sync.** Switch PDFs in Zotero and the pet follows. The paper card shows title, authors, year, venue, page count and highlight count.
+- 🎯 **The selection is the question.** Double-click or drag-select text and a `p.X selection` chip appears. The exact selection is sent as `<selected_text exact="true">`; the surrounding ±2,500-character window travels separately as `<selection_context>`, so the model cannot mistake context for the selection. Selections from another PDF attachment, or stale ones after the reader has left their page, are dropped.
+- 🧭 **Page and section awareness.** Text is split by page and Roman / numbered / lettered section headings are detected. Answers land on concrete anchors such as `§3.1, p.6` instead of paraphrasing the abstract.
+- 🔎 **Whole-paper retrieval.** BM25 finds the five most relevant passages. Chinese questions are automatically expanded with English terminology (约束 → constraint, 残差 → residual).
+
+### Understands the math
+
+- 🖼️ **Screenshot to LaTeX.** Press `Win+Shift+S` around a formula, then `Ctrl+V` in PaperPet (or click the image button / **Explain screenshot**). A vision model first transcribes it to LaTeX, then explains it — the fallback for PDFs whose math glyphs have no usable Unicode mapping.
+- 💡 **Intuition first.** For multi-sum, integral, expectation, norm and constrained-optimization formulas, PaperPet starts with an everyday analogy or a low-dimensional example before the formal derivation. You do not have to ask for an example every time.
+- ∑ **Streaming LaTeX.** Markdown and KaTeX render while the answer streams, without breaking formulas mid-output. Reasoning can be expanded. Six one-click study actions — explain selection, unfold derivation, explain notation, intuition, quiz me, section summary — sit above the composer.
+
+### Built for long sessions
+
+- 🐟 **Fisheye question rail.** From the second question onward, a slim tick rail appears along the right edge of the chat. Hovering stretches a tick and previews “Question N” with a summary; clicking jumps back to that turn, and the tick for the turn in view stays highlighted. Layout is anchored to the hovered tick's static position, so moving the mouse within one tick never makes the rail drift.
+- 🌗 **One-click day / night.** The sun / moon button in the title bar flips between the paper-light and dark-reading themes, and the choice is remembered. Settings still offers System / light / dark.
+- 🪟 **Panel and type scale together.** Drag any edge or corner (360×520 to 760×1000). Font size scales with the window, and the size is remembered.
+- 🗂️ **Per-paper memory and export.** Conversations are stored per paper. Export the current paper's Q&A as Markdown or JSON, or copy Markdown (`Ctrl+Shift+E`); exported files carry paper metadata and turn numbers for notes or further analysis.
+
+### Control and privacy
+
+- 🔐 **Keys encrypted locally.** The OpenAI key and the HiAgent Apikey are stored separately and encrypted with Windows DPAPI; environment variables are also supported.
+- 🔌 **Two model providers.** OpenAI-compatible and HiAgent configurations are independent, so you can switch back at any time without losing either.
+- 🧾 **Offline bridge.** The Zotero plugin only writes local JSON and text; it makes no network requests. Paper content leaves the machine only when you press Send.
+- 🐾 **Desktop-pet behavior.** Transparent, frameless, always on top, draggable; tray icon, global `Ctrl+Alt+P` show/hide, and collapse into a small pet.
+
+## At a glance
+
+<table>
+  <tr>
+    <td width="50%" align="center" valign="top">
+      <img src="docs/screenshot-workspace.png" width="350" alt="Expanded reading panel" /><br />
+      <sub><b>Reading panel</b>: paper card, current page, selection, formula and study actions in one view</sub>
+    </td>
+    <td width="50%" align="center" valign="top">
+      <img src="docs/screenshot-settings.png" width="290" alt="Settings and model providers" /><br />
+      <sub><b>Model connection</b>: OpenAI-compatible and HiAgent settings saved independently</sub>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" align="center" valign="top">
+      <img src="docs/screenshot-question-rail.png" width="290" alt="Fisheye question rail" /><br />
+      <sub><b>Question rail</b>: hover to stretch and preview, click to jump back</sub>
+    </td>
+    <td width="50%" align="center" valign="middle">
+      <img src="docs/screenshot-collapsed-pet.png" width="196" alt="Collapsed desktop pet" /><br />
+      <sub><b>Collapsed pet</b>: keeps its bubble, page number and Zotero connection</sub>
+    </td>
+  </tr>
+</table>
+
+The UI is in Chinese; all screenshots above come from a real session with a real paper and model.
 
 ## Quick start
 
-### Option A — use a portable build
+### One-click install (recommended)
 
-A portable Windows build can be produced locally (the Electron runtime is large and is not committed to this repository):
+1. **Download.** Open [Releases](https://github.com/yj-xie/PaperPet/releases/latest) and download `PaperPet-1.0.2-Setup.exe` (~98 MB).
+2. **Quit Zotero completely.** Close the window and exit from the tray icon — the installer needs to write Zotero's plugin directory.
+3. **Run the installer.** It installs to `%LOCALAPPDATA%\Programs\PaperPet` by default (the location can be changed), creates desktop and Start-menu shortcuts, and installs the PaperPet Bridge into Zotero.
+4. **Configure a model.** Open PaperPet → **Settings → Model connection** → fill in Base URL, API key and model → click **Test connection**.
+5. **Start reading.** Reopen Zotero, open a PDF, select a sentence, and ask in PaperPet.
+
+> The installer is not code-signed, so Windows may warn about an unknown publisher. Choose **More info → Run anyway**. Some security tools flag PyInstaller-packaged installers; add an exception if needed.
+
+> If Zotero is still running, the installer will prompt first. You can also install the app only, then use **Settings → Zotero bridge → Open plugin file** and finish in Zotero's **Tools → Plugins** manager.
+
+### Install the bridge manually
+
+- **Zotero running:** PaperPet **Settings → Zotero bridge → Open plugin file**, then in Zotero choose **Tools → Plugins → gear → Install Plugin From File…** and select `paperpet-bridge.xpi`.
+- **Zotero closed:** click **Install / update** in PaperPet, then reopen Zotero.
+- **Direct download:** [`prebuilt/paperpet-bridge.xpi`](prebuilt/paperpet-bridge.xpi), also attached to the latest release.
+
+The bridge supports Zotero 7, 8 and 10, writes only local files, and never touches the network.
+
+### Run from source
 
 ```bash
 pnpm install
 node node_modules/electron/install.js   # if pnpm skipped Electron's postinstall
-node scripts/sync-vendor.mjs
-node scripts/build-plugin.mjs
-node scripts/package.mjs
+pnpm start      # development launch, includes --no-sandbox
+pnpm demo       # demo data; no API key or Zotero needed
 ```
 
-The app is generated in `dist/release/PaperPet-win32-x64/`.
-
-1. Double-click **`启动纸读.vbs`** — not `PaperPet.exe` directly on Windows Server/remote sessions. The VBS launcher starts the app with `--no-sandbox`, which is required when Chromium's GPU sandbox is unavailable. Renderer isolation is still enforced (`contextIsolation: true`, `nodeIntegration: false`).
-2. Open **Settings → Model connection**:
-   - Base URL: `https://api.deepseek.com` by default; any OpenAI-compatible endpoint works.
-   - API key: stored locally with Windows DPAPI.
-   - Model: `deepseek-chat` by default.
-   - **Screenshot / vision model**: required for screenshot OCR if your main model does not accept images (for example, `gpt-4o` or a vision model provided by your endpoint).
-   - Click **Test connection**.
-   - To use a HiAgent agent instead, switch **Provider** to **HiAgent agent** and fill in its API URL, Apikey, and UserID; see [Model backends](#model-backends-openai--hiagent).
-3. Install the Zotero bridge:
-   - With Zotero running: **Settings → Zotero bridge → Open plugin file**, then in Zotero choose **Tools → Plugins → gear → Install Plugin From File…** and select `paperpet-bridge.xpi`.
-   - With Zotero fully closed: click **Install / update** in PaperPet, then reopen Zotero.
-   - The prebuilt plugin is also available at [`prebuilt/paperpet-bridge.xpi`](prebuilt/paperpet-bridge.xpi).
-4. Open a PDF in Zotero, select a sentence or double-click a word, and ask.
-
-### Option B — run from source
+Build a portable Windows directory:
 
 ```bash
-pnpm install
-node node_modules/electron/install.js
-pnpm start          # includes --no-sandbox
-pnpm demo           # demo data, no API key or Zotero needed
+node scripts/sync-vendor.mjs   # marked / DOMPurify / KaTeX
+pnpm build:plugin              # build the Zotero .xpi
+node scripts/package.mjs       # dist/release/PaperPet-win32-x64/
 ```
 
-## Usage
+> On Windows Server or remote desktop sessions, launch with **`启动纸读.vbs`** or a shortcut that includes `--no-sandbox` — not `PaperPet.exe` directly — because Chromium's GPU sandbox may be unavailable there. Renderer isolation remains enabled (`contextIsolation: true`, `nodeIntegration: false`).
+
+## Everyday actions
 
 | I want to… | Do this |
 |---|---|
 | Understand a sentence | Select it, click **Explain selection** |
 | See why a step holds | Select the step, click **Unfold derivation** |
-| Look up a symbol | Select the formula/paragraph, click **Explain notation**, or ask “what is λ?” |
-| Understand a lost formula | `Win+Shift+S` around the formula → `Ctrl+V` in PaperPet → send |
-| Get intuition | Click **Intuition**, or just ask; complex formulas get an example proactively |
-| Test myself | Click **Quiz me**; questions come first, answers below |
-| Export the chat | Click the export icon in the title bar → **Markdown** / **JSON** / **Copy Markdown** (`Ctrl+Shift+E`) |
-| Jump back to an earlier question | Hover the ticks on the right edge of the chat, then click the one you want |
+| Look up a symbol | Select the formula, click **Explain notation**; or ask “what is λ?” |
+| Read a formula the text layer lost | `Win+Shift+S` around it → `Ctrl+V` in PaperPet → send |
+| Get intuition | Click **Intuition**; complex formulas get an example proactively |
+| Test myself | Click **Quiz me**; questions first, answers below |
+| Understand a whole section | Click **Section summary**, or ask for the proof route |
+| Jump back to an earlier question | Hover the ticks on the right edge, then click one |
 | Switch day / night | Click the sun / moon button in the title bar |
+| Export the chat | Title-bar export → Markdown / JSON / Copy Markdown (`Ctrl+Shift+E`) |
 | Read a different paper | Open another PDF in Zotero; the conversation switches automatically |
-| Make the text larger | Drag any window edge/corner; type scales with the window |
+| Make the text larger | Drag any window edge or corner; type scales with the window |
+| Keep only the pet | Click the collapse button; click the pet's bubble to expand |
 | Hide the pet | Click `×`, use the tray icon, or press `Ctrl+Alt+P` |
 
-### Exporting a conversation
+## Model providers
 
-Click the download icon in the title bar (or press `Ctrl+Shift+E`):
+**Settings → Model connection** starts with a **Provider** switch. The two configurations are stored independently.
 
-- **Markdown file** — front matter with paper title/authors/year/DOI, then numbered `User` / `PaperPet` turns. Useful for notes, review, or further analysis.
-- **JSON file** — `paperpet.conversation/v1` schema with message roles, timestamps, context metadata, and reasoning when available.
-- **Copy Markdown** — puts the same Markdown on the clipboard.
+| | OpenAI-compatible (default) | HiAgent agent |
+|---|---|---|
+| Best for | DeepSeek, OpenAI, a campus gateway, Ollama / vLLM | An agent already published on Volcengine HiAgent |
+| Required fields | Base URL, API key, model | API URL, Apikey, UserID |
+| Prompt | PaperPet's local system prompt + paper dossier | Platform prompt; the dossier travels in the query, no local system prompt |
+| Conversation | Full history sent with each request | One platform conversation reused per paper |
+| Screenshot input | Supported with a vision model | Not supported |
+| Model listing | Supported | Not supported |
 
-Screenshot image data is not exported, to keep the file compact; a turn that had a screenshot is marked. Export covers the conversation of the currently open paper.
+**OpenAI-compatible**
 
-![Export menu](docs/screenshot-export.png)
+- Base URL defaults to `https://api.deepseek.com`; any endpoint exposing a compatible `/v1` works.
+- The key is encrypted with Windows DPAPI, or read from `DEEPSEEK_API_KEY`.
+- The default model is `deepseek-chat`; **Fetch models** reads the endpoint's list.
+- Screenshot OCR needs an image-capable model in the separate **Screenshot / vision model** field; leave it blank to reuse the main model.
+- On 404 / model not found, check whether the Base URL has an extra or missing `/v1`.
 
-## Configuration
+**HiAgent agent**
 
-| Setting | Meaning |
-|---|---|
-| Context mode | **Smart** (metadata + abstract + section map + current page + selection + BM25 passages), **Full text**, or **Selection only** |
-| Context budget | 24k / 60k / 120k / 240k characters |
-| Selection freshness | A selection is dropped when it belongs to a different PDF attachment, or when it is older than 30 minutes and the reader has left its page |
-| Show reasoning | Expand `reasoning_content` from reasoning models |
-| Vision model | Separate model for screenshots; blank = use the main model |
-| Always on top | Keep the pet above Zotero/PDF |
-| Start at login | Only effective in a packaged build |
-| Theme | System / light paper / dark reading (the title-bar sun / moon button toggles light ↔ dark) |
-| Provider | **OpenAI-compatible** or **HiAgent agent** (Settings → Model connection) |
-| HiAgent API URL / Apikey / UserID | Used only in HiAgent mode; see Model backends below |
-| HiAgent response mode | Streaming (default) or blocking |
+- **API URL** is the `apiurl` shown on the agent preview page. PaperPet appends `/api/proxy/api/v1` when it is missing.
+- **Apikey** comes from the agent's **API access** switch. It is encrypted separately from the OpenAI key, or read from `HIAGENT_API_KEY`.
+- **UserID** is 1–20 characters and identifies the caller.
+- **Response mode** is streaming (default) or blocking; **Stop** cancels the platform task.
+- The agent's prompt, model and knowledge base live on HiAgent. Use the input-protocol prompt in [`hiagentdoc/hiagent纸读paperpet提示词.md`](hiagentdoc/hiagent纸读paperpet提示词.md): it tells the agent that the paper context already arrives in the query, so it must not wait for a PDF attachment or call a file-conversion tool.
 
-## Model backends (OpenAI / HiAgent)
+## How context is assembled
 
-Settings → **Model connection** has a **Provider** switch. The two backends are configured independently, so you can switch back at any time.
+<p align="center">
+  <img src="docs/fig-pipeline.png" width="860" alt="Context assembly pipeline" />
+</p>
 
-- **OpenAI-compatible** (default). Fill in a Base URL, API Key, and model; any `/v1` endpoint works (DeepSeek, a gateway, or Ollama). The key is encrypted with Windows DPAPI, or read from `DEEPSEEK_API_KEY`.
-- **HiAgent agent** — for an agent published on Volcengine HiAgent:
-  - **API URL** — the `apiurl` shown on the agent preview page. PaperPet appends `/api/proxy/api/v1` automatically if it is missing.
-  - **Apikey** — from the agent's **API access** switch. It is encrypted separately from the OpenAI key, or read from `HIAGENT_API_KEY`.
-  - **UserID** — 1–20 characters; the caller identity used in API requests.
-  - **Response mode** — streaming (default) or blocking.
+From PDF text to a request, PaperPet does four things:
 
-The agent's prompt, model, and knowledge base live on the HiAgent platform; PaperPet only assembles the paper context into the query. One platform conversation is kept per paper and reused, and is cleared when you clear the chat. Stop cancels the platform task. HiAgent mode does not support screenshot input or model listing.
+1. **Clean and split.** Repair ligatures, soft hyphens, word-break hyphens and mojibake; split the text by page.
+2. **Detect sections.** Recognize Roman / numbered / lettered headings and locate theorems, definitions and assumptions.
+3. **Chunk and retrieve.** Split into sentence-level chunks and build a BM25 index; Chinese questions are first expanded with English terminology, then the top five passages are de-duplicated by page.
+4. **Locate the selection.** Find the exact selection in the full text, attach its ±2,500-character window, and prefer the current page.
 
-In HiAgent mode the client sends the selection contract (`selected_text` / `selection_context` / `current_page`) inside the query. Use the input-protocol prompt in [`hiagentdoc/hiagent纸读paperpet提示词.md`](hiagentdoc/hiagent纸读paperpet提示词.md): it tells the agent that the paper context is already present, so it must not wait for a PDF attachment or call a file-conversion tool.
+The result is split into two parts:
 
-## Privacy
+- `system: PAPER DOSSIER` — title, authors, year, venue, DOI, tags, page count, abstract, section map and (in full-text mode) the whole paper. Stable within a paper, which helps API prefix caching.
+- `user: question scene` — `selected_text`, `current_page`, `retrieved_passages`, `reader_annotations` and the question. Changes every turn.
 
-- The Zotero plugin writes only to `%APPDATA%\PaperPet\bridge\` and makes no network requests.
-- Paper content and screenshots are sent only when **you press Send**.
-- API keys are encrypted with Electron `safeStorage` (Windows DPAPI), or read from `DEEPSEEK_API_KEY`. A HiAgent Apikey is stored separately and can come from `HIAGENT_API_KEY`.
-- Conversations are stored locally under `%APPDATA%\PaperPet\desktop\conversations\`.
-- In HiAgent mode the assembled paper context is sent to the HiAgent agent endpoint you configure.
-- **Selection only** mode sends the selected text and current page, not the whole paper.
-- Screenshots are sent to your configured vision model; only a small preview is stored in local conversation history.
+**Three context modes**
 
-## Data directories
+| Mode | Sent content | Best for |
+|---|---|---|
+| **Smart** (default) | Metadata + abstract + section map + current page + selection + 5 retrieved passages | Everyday close reading, roughly 15–25k characters |
+| **Full text** | The whole page-split paper in the dossier | Long papers that need a global view |
+| **Selection only** | Selection + current page | Minimum data, maximum privacy |
 
-```text
-%APPDATA%\PaperPet\
-├─ bridge\                 # written by the Zotero bridge plugin
-│  ├─ context.json         # current paper, page, selection, and highlights
-│  ├─ plugin.log           # plugin log for troubleshooting
-│  └─ papers\<key>.txt     # extracted PDF text
-└─ desktop\                # PaperPet desktop app
-   ├─ config.json          # settings with encrypted API keys
-   ├─ hiagent-sessions.json # per-paper HiAgent conversation ids
-   └─ conversations\       # per-paper conversations
-```
+Context budget options are 24k / 60k / 120k / 240k characters (about 8k / 20k / 40k / 80k tokens). A selection is dropped when it belongs to another attachment, or when it is older than 30 minutes and the reader has left its page.
 
 ## How it works
+
+<p align="center">
+  <img src="docs/fig-architecture.png" width="880" alt="PaperPet architecture" />
+</p>
 
 ```text
 Zotero 7/8/10 + PaperPet Bridge (bootstrap plugin)
         │  context.json + papers/<key>.txt (local files)
         ▼
 Electron main process
-  ├─ ZoteroBridge: watches current paper / page / selection
-  ├─ paper-context: page split, headings, BM25, prompt assembly
-  ├─ llm: OpenAI-compatible SSE streaming (+ image_url messages)
-  ├─ hiagent: HiAgent chat_query_v2 SSE / blocking, stop, reasoning
-  └─ history: one JSON conversation per paper
+  ├─ ZoteroBridge  watches current paper, page and selection
+  ├─ paper-context cleaning, headings, BM25, prompt assembly
+  ├─ llm           OpenAI-compatible SSE streaming (+ image_url)
+  ├─ hiagent       HiAgent chat_query_v2 streaming / blocking, stop
+  └─ history       one conversation per paper
         │
         ▼
 Transparent always-on-top BrowserWindow
-  └─ HTML/CSS/JS pet UI + marked + DOMPurify + KaTeX
+  └─ HTML / CSS / JS + marked + DOMPurify + KaTeX
 ```
 
 Key design choices:
 
-- **No vector database.** A single paper is 5–50k words; BM25 plus section headings is enough and has zero extra dependencies.
-- **Stable system prefix.** The paper dossier (title/abstract/section map/full text) stays in the system prompt; question-specific selections and retrieval go in the user message, which improves API prefix-cache hits.
-- **File bridge instead of an HTTP server.** No port conflicts, no CORS, no dependency on Zotero's local API switch.
-- **Custom resize handles** instead of native transparent-window resizing, with browser zoom for proportional type.
+- **No vector database.** A single paper is usually 5–50k words; BM25 plus section headings is enough, with zero extra dependencies and millisecond lookup.
+- **Stable system prefix.** The paper dossier stays in the system prompt while question-specific selections and retrieval go in the user message, improving prefix-cache hits across repeated questions.
+- **File bridge instead of an HTTP server.** No port conflicts, no CORS, no dependency on Zotero's local API switch. The desktop side only reads.
+- **Custom resize handles.** Edges and corners are drawn and tracked by the app, with browser zoom for proportional type.
+- **Motion anchored to a static tick.** The question rail lays out around the hovered tick's static position, so moving the mouse inside one tick does not re-layout or drift.
 
-## Project layout
+### Project layout
 
 ```text
 paperpet/
 ├─ electron/
 │  ├─ main.js              # window, tray, IPC, screenshots, plugin install
-│  ├─ preload.js           # safe IPC bridge
+│  ├─ preload.js           # allow-listed IPC bridge
 │  ├─ config.js            # config + DPAPI key storage
 │  ├─ zotero-bridge.js     # reads context.json, follows paper switches
-│  ├─ paper-context.js     # cleaning, headings, BM25, prompt assembly
+│  ├─ paper-context.js     # cleaning, pages, headings, BM25, prompting
 │  ├─ llm.js               # OpenAI-compatible SSE streaming
-│  ├─ hiagent.js           # HiAgent agent API (conversations, SSE, stop)
+│  ├─ hiagent.js           # HiAgent API (conversations, SSE, stop)
 │  ├─ hiagent-sessions.js  # per-paper HiAgent conversation ids
+│  ├─ exporter.js          # Markdown / JSON export
 │  └─ history.js           # per-paper conversation store
-├─ src/                    # pet UI (HTML/CSS/JS + KaTeX)
+├─ src/                    # pet UI (HTML / CSS / JS + KaTeX)
 ├─ zotero-plugin/          # manifest.json + bootstrap.js
+├─ installer/              # Windows one-click installer
 ├─ scripts/                # build, icons, package, mock LLM
 ├─ test/                   # node:test unit tests
-└─ docs/                   # screenshots
+└─ docs/                   # screenshots and architecture diagrams
 ```
 
-## Development
+## Privacy and local data
+
+- The Zotero plugin writes only to `%APPDATA%\PaperPet\bridge\` and makes no network requests.
+- Paper text and screenshots enter a request only when **you press Send**.
+- API keys are encrypted with Electron `safeStorage` (Windows DPAPI); the HiAgent Apikey is encrypted separately.
+- Conversations are stored per paper under `%APPDATA%\PaperPet\desktop\conversations\` and are never uploaded.
+- **Selection only** mode sends just the selected text and current page, not the whole paper.
+- Screenshots go only to your configured vision model; local history keeps a small preview.
+
+```text
+%APPDATA%\PaperPet\
+├─ bridge\                  # written by the Zotero bridge plugin
+│  ├─ context.json          # current paper + page + selection + highlights
+│  ├─ plugin.log            # plugin log for troubleshooting
+│  ├─ papers\<key>.txt      # page-split PDF text
+│  └─ papers\<key>.json     # full-text cache metadata
+└─ desktop\                 # PaperPet desktop app
+   ├─ config.json           # settings with encrypted keys
+   ├─ hiagent-sessions.json # per-paper HiAgent conversation ids
+   └─ conversations\        # per-paper conversations
+```
+
+## Development and tests
 
 ```bash
-node scripts/sync-vendor.mjs   # marked / DOMPurify / KaTeX
-pnpm test                      # 24 unit tests
-pnpm build:plugin              # dist/paperpet-bridge.xpi
-node scripts/package.mjs       # Windows portable build
+pnpm test        # 37 node:test unit tests
 ```
 
-The mock server used for end-to-end tests:
+- Context processing: cleaning, mojibake repair, page splitting, heading detection, BM25, exact selection lookup, failed-location fallback, prompt assembly, selection freshness and attachment ownership.
+- Export: Markdown turns, JSON structure, filename sanitization, and a check that screenshot base64 is not embedded.
+- HiAgent: API URL normalization, query assembly and truncation, conversation creation, SSE chunk merging, blocking mode, error mapping, connection test, and per-paper session persistence.
 
-```bash
-node scripts/mock-llm.js       # http://127.0.0.1:23333/v1
-```
+End-to-end checks use a local mock OpenAI SSE server for streaming, KaTeX, context metadata and history writes. The screenshot path is checked with mock vision requests: clipboard image loading, previews, `image_url` messages and vision-model selection. A real environment was verified with Zotero 10.0.6 and a real PDF: current paper, page number, full-text cache, drag / double-click selection, and highlight reading.
+
+## What's new
+
+| Version | Highlights |
+|---|---|
+| **v1.0.2** | Fixed the bridge being rejected as “incompatible” on Zotero 10.x; bridge and app are both 1.0.2 |
+| **v1.0.1** | Current-page priority and section awareness; fixed current-page truncation in long contexts; Chinese terminology expansion; installer handles a running PaperPet |
+| **v1.0.0** | Fisheye question rail, one-click day/night, dual HiAgent provider, conversation export, Windows one-click installer |
 
 ## Limitations
 
-1. **PDF math glyphs can be missing.** Many math PDFs use Type3 fonts or fonts without a ToUnicode map, so Zotero's text layer drops `ω_k`, subscripts, etc. Use screenshot OCR (requires a vision model) as the fallback.
-2. **One-click bridge install requires Zotero to be closed.** When Zotero is running, use **Open plugin file** and the official plugin manager.
-3. **No automatic writing to Zotero notes yet.** Answers can be copied with one click.
-4. **Packaged/tested on Windows only.** The core is cross-platform; tray, login item, and installer scripts target Windows.
-5. **Answer quality depends on the model.** Use a stronger text model for hard derivations, and a vision-capable model for screenshots. Longer contexts increase API costs.
-6. **HiAgent mode has limits.** Screenshot input and model listing are unavailable; the agent's prompt, model, and knowledge base are configured on the HiAgent platform, not inside PaperPet.
+1. **PDF math glyphs can be missing.** Many math PDFs use Type3 fonts or lack a ToUnicode map, so Zotero's text layer drops `ω_k`, subscripts and the like. Use screenshot OCR as the fallback; it requires an image-capable endpoint.
+2. **One-click bridge install requires Zotero to be closed.** Zotero rewrites `extensions.json` while running; use **Open plugin file** and the official plugin manager instead.
+3. **No automatic writing to Zotero notes.** Answers can be copied with one click; note writing is out of scope for this version.
+4. **Packaged and tested on Windows only.** The core is cross-platform, but the tray, login item and installer target Windows.
+5. **Answer quality depends on the model and budget.** Use a stronger text model for hard derivations, and a vision model for screenshots. Longer contexts cost more.
+6. **HiAgent mode has limits.** Screenshot input and model listing are unavailable; the prompt, model and knowledge base are configured on the platform.
 
 ## Troubleshooting
 
 | Symptom | Check |
 |---|---|
-| “Waiting for Zotero…” | Is Zotero running? Is PaperPet Bridge enabled? Check `%APPDATA%\PaperPet\bridge\plugin.log` for `started` |
-| Empty paper card | Open the PDF and make its reader tab active; wait 2 seconds |
-| No selection chip | Select text in the PDF text layer; scanned PDFs without OCR have no selectable text |
-| Answer drifts outside the selected passage | Use v1.0.1+: the exact selection is separated from its context window, and stale / cross-paper selections are dropped. If it still happens, check whether the selection spans pages |
-| Plugin not loading | Fully quit and reopen Zotero; confirm PaperPet Bridge is enabled under Tools → Plugins |
-| Bridge disappeared after a Zotero update | Zotero updates can remove sideloaded plugins. Quit Zotero, open PaperPet **Settings → Install/update bridge**, then reopen Zotero; or reinstall `prebuilt/paperpet-bridge.xpi` from Tools → Plugins |
+| “Waiting for Zotero…” | Is Zotero running? Is PaperPet Bridge enabled? Look for `started` in `%APPDATA%\PaperPet\bridge\plugin.log` |
+| Empty paper card | Double-click a PDF in Zotero so its reader tab is active; wait 2 seconds |
+| No selection chip | Select text in the PDF text layer; scanned PDFs without OCR have none |
+| Answer drifts outside the selection | Use v1.0.1+: exact selection and context window are separated, and stale or cross-paper selections are dropped. If it persists, check whether the selection spans pages |
+| Plugin will not install / disappears after an update | Quit and reopen Zotero; confirm PaperPet Bridge is enabled under Tools → Plugins. Zotero updates can remove sideloaded plugins — run **Install / update** again or reinstall the `.xpi` |
 | 401 / 402 | Invalid key or insufficient balance; use **Test connection** |
 | 404 / model not found | Check `/v1` in the Base URL; use **Fetch models** |
-| Image request fails | Set a vision-capable **Screenshot / vision model** |
+| Image request fails | Set an image-capable **Screenshot / vision model** |
 | `PaperPet.exe` crashes on launch | Use `启动纸读.vbs` or the desktop shortcut, which include `--no-sandbox` |
-
-## Testing
-
-- 12 context-processing unit tests: text cleaning, mojibake repair, page splitting, heading detection, BM25, exact selection lookup, failed-location fallback, prompt assembly, selection freshness / attachment ownership, and abstract fallback.
-- 3 export unit tests: Markdown turns, JSON structure, and filename sanitization, including a check that screenshot base64 data is not embedded.
-- 13 HiAgent unit tests: API URL normalization, query assembly/truncation, conversation creation, SSE chunk merging (including a legacy double `data:` prefix), blocking mode, error mapping, connection test, and per-paper session storage.
-- End-to-end checks use a local mock OpenAI SSE server for streaming, KaTeX, context metadata, and history writes.
-- The screenshot path is checked with mock vision requests: clipboard image loading, previews, `image_url` messages, and vision-model selection.
-- Tested with Zotero 10.0.6 and a real PDF (Variational Mode Decomposition): current paper, page number, extracted text, drag/double-click selection, and highlight reading.
-- Custom edge resizing was checked by dragging from 410×650 to about 514×654, with the window and font size changing together.
-
-```bash
-pnpm test
-```
+| Source changes do not show up | The installed app is what runs day to day. Sync changes to `resources\app\src` or repackage, and end every `PaperPet.exe` process first |
 
 ## License
 
-MIT. Follow the copyright and terms of the papers and model services you use.
+MIT. Respect the copyright and terms of the papers and model services you use.
 
 ---
 
-Made by [21aQ](https://github.com/21aQ) · Repository: [github.com/21aQ/PaperPet](https://github.com/21aQ/PaperPet)
+<p align="center">
+  <sub>Made by <a href="https://github.com/21aQ">21aQ</a> · Maintained at <a href="https://github.com/yj-xie/PaperPet">github.com/yj-xie/PaperPet</a> · MIT License</sub>
+</p>

@@ -1,7 +1,7 @@
 {
   "name": "paperpet",
   "productName": "纸读 PaperPet",
-  "version": "1.0.1",
+  "version": "1.0.2",
   "description": "A Zotero desktop-pet paper reading assistant with full-text context, formula screenshots and LaTeX explanations.",
   "main": "electron/main.js",
   "author": "21aQ",

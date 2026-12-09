@@ -7,6 +7,7 @@ const fs = require("node:fs");
 const {
   normalizeApiBase,
   buildQuery,
+  uploadFile,
   createConversation,
   chatStream,
   chatBlocking,
@@ -275,4 +276,96 @@ test("hiagent sessions persist and clear per paper", (t) => {
 
   sessions.clearAll({ file });
   assert.equal(sessions.get("paper-b", { file }), "");
+});
+test("uploadFile posts raw bytes with sha256 header and returns a QueryExtends file", async (t) => {
+  let seen = null;
+  const { server, base } = await startServer(async (req, res) => {
+    const chunks = [];
+    for await (const chunk of req) chunks.push(chunk);
+    const body = Buffer.concat(chunks);
+    seen = { url: req.url, headers: req.headers, body };
+    res.writeHead(200, { "Content-Type": "application/json" });
+    res.end(JSON.stringify({ Result: { Path: "upload/full/ab/cd/file", Sha256: "x", Size: body.length } }));
+  });
+  t.after(() => closeServer(server));
+
+  const bytes = Buffer.from("fake-png-bytes");
+  const file = await uploadFile({
+    config: { apiBase: base, apiKey: "secret", userId: "u" },
+    bytes,
+    name: "screenshot.png",
+  });
+
+  const expected = require("node:crypto").createHash("sha256").update(bytes).digest("hex");
+  assert.equal(seen.headers["x-content-sha256"], expected);
+  assert.equal(seen.headers.apikey, "secret");
+  assert.match(seen.url, /^\/api\/proxy\/up\?Action=UploadRaw&Version=2022-01-01&Id=/);
+  assert.equal(Buffer.compare(seen.body, bytes), 0);
+  assert.equal(file.Name, "screenshot.png");
+  assert.equal(file.Path, "upload/full/ab/cd/file");
+  assert.equal(file.Size, bytes.length);
+  assert.equal(
+    file.Url,
+    `${base}/api/proxy/down?Action=Download&Version=2022-01-01&Path=upload%2Ffull%2Fab%2Fcd%2Ffile&IsAnonymous=true`,
+  );
+});
+
+test("uploadFile accepts a top-level Path response and honors an uploadBase override", async (t) => {
+  let seenUrl = "";
+  const { server, base } = await startServer(async (req, res) => {
+    await readBody(req);
+    seenUrl = req.url;
+    res.writeHead(200, { "Content-Type": "application/json" });
+    res.end(JSON.stringify({ Path: "upload/zz", Sha256: "y", Size: 3 }));
+  });
+  t.after(() => closeServer(server));
+
+  const file = await uploadFile({
+    config: { apiBase: "http://ignored.example/api/proxy/api/v1", uploadBase: base, apiKey: "k" },
+    bytes: Buffer.from("abc"),
+    name: "s.png",
+  });
+  assert.match(seenUrl, /\/up\?Action=UploadRaw/);
+  assert.equal(file.Path, "upload/zz");
+  // 下载 Url 始终使用 apiBase 推导出的公共 host
+  assert.equal(
+    file.Url,
+    "http://ignored.example/api/proxy/down?Action=Download&Version=2022-01-01&Path=upload%2Fzz&IsAnonymous=true",
+  );
+});
+
+test("chatStream forwards QueryExtends.Files only when files are provided", async (t) => {
+  const bodies = [];
+  const { server, base } = await startServer(async (req, res) => {
+    bodies.push(JSON.parse(await readBody(req)));
+    res.writeHead(200, { "Content-Type": "text/event-stream" });
+    res.write('event: text\ndata: {"event":"message_end","answer":"ok"}\n\n');
+    res.end();
+  });
+  t.after(() => closeServer(server));
+
+  const files = [
+    { Name: "screenshot.png", Path: "upload/x", Size: 3, Url: "http://h/api/proxy/down?Path=upload%2Fx&IsAnonymous=true" },
+  ];
+  await chatStream({ config: { apiBase: base, apiKey: "k", userId: "u" }, conversationId: "c1", query: "看图", files });
+  await chatStream({ config: { apiBase: base, apiKey: "k", userId: "u" }, conversationId: "c1", query: "看图" });
+
+  assert.deepEqual(bodies[0].QueryExtends, { Files: files });
+  assert.equal(bodies[1].QueryExtends, undefined);
+});
+
+test("chatBlocking forwards QueryExtends.Files when files are provided", async (t) => {
+  let body = null;
+  const { server, base } = await startServer(async (req, res) => {
+    body = JSON.parse(await readBody(req));
+    res.writeHead(200, { "Content-Type": "application/json" });
+    res.end(JSON.stringify({ event: "message", answer: "ok" }));
+  });
+  t.after(() => closeServer(server));
+
+  const files = [
+    { Name: "s.png", Path: "upload/y", Size: 2, Url: "http://h/api/proxy/down?Path=upload%2Fy&IsAnonymous=true" },
+  ];
+  await chatBlocking({ config: { apiBase: base, apiKey: "k", userId: "u" }, conversationId: "c1", query: "看图", files });
+  assert.deepEqual(body.QueryExtends, { Files: files });
 });

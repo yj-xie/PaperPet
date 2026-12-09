@@ -61,6 +61,7 @@
     cfgAlwaysOnTop: $("cfgAlwaysOnTop"),
     cfgAutoLaunch: $("cfgAutoLaunch"),
     cfgTheme: $("cfgTheme"),
+    answerFontSize: $("answerFontSize"),
     cfgShortcut: $("cfgShortcut"),
     keyState: $("keyState"),
     keyHint: $("keyHint"),
@@ -1447,6 +1448,7 @@
     els.cfgAlwaysOnTop.checked = Boolean(config.alwaysOnTop);
     els.cfgAutoLaunch.checked = Boolean(config.autoLaunch);
     els.cfgTheme.value = config.theme || "system";
+    setAnswerFontActive(config.answerFontSize || "medium");
     els.cfgShortcut.textContent = prettifyShortcut(config.globalShortcut || "CommandOrControl+Alt+P");
     const activeKey = provider === "hiagent" ? hiAgent : config;
     els.keyState.textContent = activeKey.hasApiKey
@@ -1490,6 +1492,27 @@
     document.querySelectorAll("#contextMode .seg-btn").forEach((button) => {
       button.classList.toggle("active", button.dataset.value === value);
     });
+  }
+
+  const ANSWER_FONT_SIZES = { small: "11px", medium: "12.3px", large: "14.5px" };
+
+  function applyAnswerFontSize(size) {
+    const px = ANSWER_FONT_SIZES[size] || ANSWER_FONT_SIZES.medium;
+    document.documentElement.style.setProperty("--answer-font-size", px);
+  }
+
+  function answerFontValue() {
+    const value = document.querySelector("#answerFontSize .seg-btn.active")?.dataset.value;
+    return ANSWER_FONT_SIZES[value] ? value : "medium";
+  }
+
+  function setAnswerFontActive(value) {
+    const size = ANSWER_FONT_SIZES[value] ? value : "medium";
+    document.querySelectorAll("#answerFontSize .seg-btn").forEach((button) => {
+      button.classList.toggle("active", button.dataset.value === size);
+    });
+    applyAnswerFontSize(size);
+    return size;
   }
 
   function setProvider(value) {
@@ -1568,6 +1591,7 @@
       alwaysOnTop: els.cfgAlwaysOnTop.checked,
       autoLaunch: els.cfgAutoLaunch.checked,
       theme: els.cfgTheme.value,
+      answerFontSize: answerFontValue(),
       contextMode:
         document.querySelector("#contextMode .seg-btn.active")?.dataset.value || "smart",
       onboardingDone: true,
@@ -1744,6 +1768,9 @@
     });
     document.querySelectorAll("#contextMode .seg-btn").forEach((button) => {
       button.addEventListener("click", () => setSegmented(button.dataset.value));
+    });
+    document.querySelectorAll("#answerFontSize .seg-btn").forEach((button) => {
+      button.addEventListener("click", () => setAnswerFontActive(button.dataset.value));
     });
     els.btnInstallPlugin.addEventListener("click", installBridge);
     els.btnRevealPlugin.addEventListener("click", async () => {
@@ -1935,6 +1962,7 @@
     state.paper = currentPaper();
     state.paperId = state.demo ? "demo:vmd" : paperKey(initial.bridge);
     setTheme(state.config.theme);
+    applyAnswerFontSize(state.config.answerFontSize || "medium");
     els.app.classList.toggle("is-collapsed", Boolean(initial.mode?.collapsed));
     updatePinState();
     bindUi();

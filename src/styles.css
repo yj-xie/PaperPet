@@ -882,7 +882,7 @@ body.is-resizing * {
 }
 
 .bubble {
-  font-size: 12.3px;
+  font-size: var(--answer-font-size, 12.3px);
   line-height: 1.62;
   letter-spacing: 0.002em;
   color: var(--ink);
@@ -971,14 +971,14 @@ body.is-resizing * {
 }
 
 .bubble h1 {
-  font-size: 15px;
+  font-size: 1.22em;
 }
 .bubble h2 {
-  font-size: 14px;
+  font-size: 1.14em;
 }
 .bubble h3,
 .bubble h4 {
-  font-size: 13px;
+  font-size: 1.06em;
 }
 
 .bubble ul,
@@ -1020,7 +1020,7 @@ body.is-resizing * {
   background: var(--paper-deep);
   border: 1px solid var(--line);
   overflow-x: auto;
-  font-size: 10px;
+  font-size: 0.81em;
   line-height: 1.5;
 }
 
@@ -1033,7 +1033,7 @@ body.is-resizing * {
 .bubble table {
   border-collapse: collapse;
   margin: 7px 0;
-  font-size: 11px;
+  font-size: 0.89em;
   width: 100%;
 }
 

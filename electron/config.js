@@ -7,6 +7,7 @@ const { app, safeStorage } = require("electron");
 const HIAGENT_DEFAULTS = {
   apiBase: "",
   apiKeyEnc: "",
+  uploadBase: "",
   userId: "paperpet-user",
   responseMode: "streaming",
 };
@@ -26,6 +27,7 @@ const DEFAULTS = {
   alwaysOnTop: true,
   autoLaunch: false,
   theme: "system",
+  answerFontSize: "medium",
   globalShortcut: "CommandOrControl+Alt+P",
   window: {
     x: null,
@@ -99,6 +101,7 @@ function normalizeHiAgent(raw) {
   return {
     apiBase: String(source.apiBase || "").trim().replace(/\/+$/, ""),
     apiKeyEnc: typeof source.apiKeyEnc === "string" ? source.apiKeyEnc : "",
+    uploadBase: String(source.uploadBase || "").trim().replace(/\/+$/, ""),
     userId: userId || HIAGENT_DEFAULTS.userId,
     responseMode: source.responseMode === "blocking" ? "blocking" : "streaming",
   };
@@ -125,6 +128,9 @@ function normalize(raw) {
     autoLaunch: source.autoLaunch === true,
     showReasoning: source.showReasoning === true,
     theme: ["system", "light", "dark"].includes(source.theme) ? source.theme : "system",
+    answerFontSize: ["small", "medium", "large"].includes(source.answerFontSize)
+      ? source.answerFontSize
+      : "medium",
     globalShortcut:
       typeof source.globalShortcut === "string" && source.globalShortcut.trim()
         ? source.globalShortcut.trim()
@@ -219,6 +225,7 @@ function publicConfig() {
     alwaysOnTop: config.alwaysOnTop,
     autoLaunch: config.autoLaunch,
     theme: config.theme,
+    answerFontSize: config.answerFontSize,
     globalShortcut: config.globalShortcut,
     window: { ...config.window },
     onboardingDone: config.onboardingDone,
@@ -227,6 +234,7 @@ function publicConfig() {
     keySource: config._envKey && !decryptKey(config.apiKeyEnc) ? "env" : config.apiKeyEnc ? "saved" : "none",
     hiAgent: {
       apiBase: config.hiAgent?.apiBase || "",
+      uploadBase: config.hiAgent?.uploadBase || "",
       userId: config.hiAgent?.userId || HIAGENT_DEFAULTS.userId,
       responseMode: config.hiAgent?.responseMode || HIAGENT_DEFAULTS.responseMode,
       hasApiKey: Boolean(hiKey),

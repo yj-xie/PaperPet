@@ -180,7 +180,7 @@ node scripts/package.mjs       # dist/release/PaperPet-win32-x64/
 | Required fields | Base URL, API key, model | API URL, Apikey, UserID |
 | Prompt | PaperPet's local system prompt + paper dossier | Platform prompt; the dossier travels in the query, no local system prompt |
 | Conversation | Full history sent with each request | One platform conversation reused per paper |
-| Screenshot input | Supported with a vision model | Not supported |
+| Screenshot input | Supported with a vision model | Supported via platform OCR/vision skill (needs the up upload service) |
 | Model listing | Supported | Not supported |
 
 **OpenAI-compatible**
@@ -329,7 +329,7 @@ End-to-end checks use a local mock OpenAI SSE server for streaming, KaTeX, conte
 3. **No automatic writing to Zotero notes.** Answers can be copied with one click; note writing is out of scope for this version.
 4. **Packaged and tested on Windows only.** The core is cross-platform, but the tray, login item and installer target Windows.
 5. **Answer quality depends on the model and budget.** Use a stronger text model for hard derivations, and a vision model for screenshots. Longer contexts cost more.
-6. **HiAgent mode has limits.** Screenshot input and model listing are unavailable; the prompt, model and knowledge base are configured on the platform.
+6. **HiAgent mode has limits.** Model listing is unavailable; screenshots are uploaded through the platform's up service and handled by its OCR/vision skill, so that skill and the up service must be enabled/available. The prompt, model and knowledge base are configured on the platform.
 
 ## Troubleshooting
 

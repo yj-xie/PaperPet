@@ -718,6 +718,7 @@ async function runHiAgentChat({
   paperId,
   paperTitle,
   query,
+  files,
   signal,
   onDelta,
   onReasoning,
@@ -755,7 +756,13 @@ async function runHiAgentChat({
 
   const run = async (id) => {
     if (hiConfig.responseMode === "blocking") {
-      const result = await hiagent.chatBlocking({ config: hiConfig, conversationId: id, query, signal });
+      const result = await hiagent.chatBlocking({
+        config: hiConfig,
+        conversationId: id,
+        query,
+        files,
+        signal,
+      });
       if (result.text) delta(result.text);
       if (result.reasoning) reasoning(result.reasoning);
       return result;
@@ -764,6 +771,7 @@ async function runHiAgentChat({
       config: hiConfig,
       conversationId: id,
       query,
+      files,
       signal,
       onDelta: delta,
       onReasoning: reasoning,
@@ -1081,11 +1089,8 @@ function registerIpc() {
       image = prepareImage(payload.image, payload.imagePreview || "");
     }
     const visionModel = config.visionModel || config.model;
-    if (image && provider === "hiagent") {
-      // HiAgent 的多模态要走 QueryExtends.Files（需先上传 OBS），当前版本不接入，
-      // 因此保留文本上下文、丢弃图片，并在下面明确提示用户，避免静默丢图。
-      image = null;
-    } else if (image) {
+    if (image && provider !== "hiagent") {
+      // OpenAI 兼容模式：把图片作为 image_url 直接塞进最后一条用户消息。
       const last = built.messages[built.messages.length - 1];
       const instruction =
         "\n\n<user_screenshot>\n用户随问题附上了一张 PDF 截图，可能是公式、定理或推导片段。请先逐字转写图中内容；公式用 LaTeX，并标注看不清的地方，然后再解释。\n</user_screenshot>";
@@ -1094,10 +1099,16 @@ function registerIpc() {
         { type: "image_url", image_url: { url: image.dataUrl, detail: "high" } },
       ];
     }
-    const hiAgentQuery =
+    let hiAgentQuery =
       provider === "hiagent" && !isDemo
         ? hiagent.buildQuery(built.messages, config.contextChars)
         : "";
+    if (provider === "hiagent" && image && !isDemo) {
+      // HiAgent 走 QueryExtends.Files 传原始截图，由平台侧的 OCR / 图片理解技能处理；
+      // Query 里补一句转写要求，保证即使平台提示词未覆盖也会先转写再解释。
+      hiAgentQuery +=
+        "\n\n<user_screenshot>\n用户随本轮问题附上了一张 PDF 截图，可能是公式、定理或推导片段。请先用 OCR / 图片理解逐字转写图中内容；公式用 LaTeX，并标注看不清的地方，然后再解释。\n</user_screenshot>";
+    }
     const meta = {
       ...built.meta,
       paperTitle: built.paper?.title || "",
@@ -1120,10 +1131,22 @@ function registerIpc() {
     let streamedReasoning = "";
 
     try {
-      if (provider === "hiagent" && payload.image) {
-        throw new LlmError("HiAgent 模式暂不支持截图输入，请切换到 OpenAI 兼容模型后再试。", {
-          code: "unsupported",
-        });
+      let hiAgentFiles = null;
+      if (provider === "hiagent" && image && !isDemo) {
+        const base64 = String(image.dataUrl || "").replace(/^data:[^;,]+;base64,/, "");
+        const bytes = Buffer.from(base64, "base64");
+        hiAgentFiles = [
+          await hiagent.uploadFile({
+            config: {
+              apiBase: config.hiAgent?.apiBase || "",
+              uploadBase: config.hiAgent?.uploadBase || "",
+              apiKey,
+            },
+            bytes,
+            name: "screenshot.png",
+            signal: controller.signal,
+          }),
+        ];
       }
       const onDelta = (delta) => {
         streamedText += delta;
@@ -1142,6 +1165,7 @@ function registerIpc() {
               paperId: built.paperId,
               paperTitle: built.paper?.title || "",
               query: hiAgentQuery,
+              files: hiAgentFiles,
               signal: controller.signal,
               onDelta,
               onReasoning,
@@ -1264,6 +1288,7 @@ function registerIpc() {
       "alwaysOnTop",
       "autoLaunch",
       "theme",
+      "answerFontSize",
       "globalShortcut",
       "onboardingDone",
     ];

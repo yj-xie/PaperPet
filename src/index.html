@@ -358,7 +358,7 @@
                 <small>1-20 个字符，应用内唯一，用于平台侧区分终端用户。</small>
               </label>
               <p class="setting-copy">
-                HiAgent 模式下，论文上下文由纸读拼进本轮 Query 发送；智能体的角色提示词、知识库和模型请在平台内配置。截图输入暂不支持。
+                HiAgent 模式下，论文上下文由纸读拼进本轮 Query 发送；智能体的角色提示词、知识库和模型请在平台内配置。截图会先上传到平台的上传服务，再由平台侧的 OCR / 图片理解技能处理（需智能体已开启文件上传相关技能）。
               </p>
             </div>
             <div class="test-row">
@@ -413,6 +413,20 @@
                 <option value="dark">夜读深色</option>
               </select>
             </label>
+            <div class="field">
+              <span>回答字体大小</span>
+              <div class="segmented" id="answerFontSize">
+                <button data-value="small" class="seg-btn">
+                  <b>小</b><span>11px</span>
+                </button>
+                <button data-value="medium" class="seg-btn">
+                  <b>中</b><span>默认 · 12.3px</span>
+                </button>
+                <button data-value="large" class="seg-btn">
+                  <b>大</b><span>14.5px</span>
+                </button>
+              </div>
+            </div>
             <div class="shortcut-row">
               <span>显示 / 隐藏</span>
               <kbd id="cfgShortcut">Ctrl+Alt+P</kbd>

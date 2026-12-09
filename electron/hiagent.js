@@ -1,5 +1,6 @@
 "use strict";
 
+const crypto = require("crypto");
 const { LlmError } = require("./llm");
 
 const API_PREFIX = "/api/proxy/api/v1";
@@ -16,6 +17,32 @@ function normalizeApiBase(value) {
   }
   const trimmed = base.replace(/\/api\/proxy(?:\/api)?(?:\/v\d+)?$/i, "");
   return (trimmed || base) + API_PREFIX;
+}
+
+// 从规整后的 API 地址里取出 host 部分（例如 https://host:port），
+// 上传/下载服务都挂在同一个网关下的 /api/proxy 前缀上。
+function hostOf(apiBase) {
+  const normalized = normalizeApiBase(apiBase);
+  const idx = normalized.toLowerCase().indexOf(API_PREFIX.toLowerCase());
+  if (idx !== -1) return normalized.slice(0, idx);
+  return normalized.replace(/\/api\/proxy(?:\/api)?(?:\/v\d+)?$/i, "");
+}
+
+// up 上传服务的基地址。默认按 apiBase 推导成 {host}/api/proxy；
+// 若运维把 up 服务单独暴露（如旁路 NodePort），可用 config.uploadBase 覆盖，
+// 此时会拼成 {uploadBase}/up?Action=UploadRaw...。
+function resolveUpBase(config) {
+  const override = String(config.uploadBase || "").trim().replace(/\/+$/, "");
+  if (override) return override;
+  const host = hostOf(config.apiBase);
+  return host ? `${host}/api/proxy` : "";
+}
+
+// 供 QueryExtends.Files 使用的下载链接，交给平台内部下载。
+function buildFileUrl(apiBase, filePath) {
+  const host = hostOf(apiBase);
+  const path = encodeURIComponent(String(filePath || ""));
+  return `${host}/api/proxy/down?Action=Download&Version=2022-01-01&Path=${path}&IsAnonymous=true`;
 }
 
 function endpoint(config, name) {
@@ -195,6 +222,88 @@ function buildQuery(messages, maxChars = 60000) {
   return query;
 }
 
+// 组装 chat_query_v2 的请求体；只有携带文件时才附加 QueryExtends.Files。
+function buildChatBody({ userId, conversationId, query, responseMode, files }) {
+  const body = {
+    UserID: userId,
+    AppConversationID: conversationId,
+    Query: String(query || ""),
+    ResponseMode: responseMode,
+  };
+  if (Array.isArray(files) && files.length) {
+    body.QueryExtends = { Files: files };
+  }
+  return body;
+}
+
+// 上传截图的二进制内容到 HiAgent 的 up 服务，返回 QueryExtends.Files 所需的
+// FileInfo 对象 { Name, Path, Size, Url }。图片随后由平台侧的 OCR/图片理解技能处理。
+async function uploadFile({ config, bytes, name = "screenshot.png", signal }) {
+  const apiKey = String(config.apiKey || "").trim();
+  if (!apiKey) {
+    throw new LlmError("还没有填写 HiAgent Apikey，无法上传截图。请在设置里填入智能体 API 访问密钥。", {
+      code: "config",
+    });
+  }
+  const buffer = Buffer.isBuffer(bytes) ? bytes : Buffer.from(bytes || []);
+  if (!buffer.length) {
+    throw new LlmError("截图为空，无法上传。", { code: "upload" });
+  }
+  const upBase = resolveUpBase(config);
+  if (!upBase) {
+    throw new LlmError("还没有填写 HiAgent API 地址，无法上传截图。", { code: "config" });
+  }
+  const sha256 = crypto.createHash("sha256").update(buffer).digest("hex");
+  const id = "paperpet-" + Date.now().toString(36) + "-" + Math.random().toString(36).slice(2, 8);
+  const url = `${upBase}/up?Action=UploadRaw&Version=2022-01-01&Id=${encodeURIComponent(id)}`;
+  const { controller, dispose } = abortable(signal);
+  try {
+    const res = await fetch(url, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Accept: "application/json",
+        "X-Content-Sha256": sha256,
+        Apikey: apiKey,
+      },
+      body: buffer,
+      signal: controller.signal,
+    });
+    if (!res.ok) throw await readError(res);
+    const json = await res.json().catch(() => ({}));
+    // 不同版本返回结构不一致：接口页是顶层 {Path,Size}，Go 示例包在 {Result:{...}} 里。
+    const result = json.Result || json.data || json;
+    const filePath = result.Path || json.Path;
+    if (!filePath) {
+      throw new LlmError("上传截图后没有返回文件路径（Path），请确认上传服务地址是否正确。", {
+        code: "protocol",
+        detail: JSON.stringify(json).slice(0, 600),
+      });
+    }
+    const size = Number(result.Size || json.Size || buffer.length) || buffer.length;
+    return {
+      Name: name,
+      Path: String(filePath),
+      Size: size,
+      Url: buildFileUrl(config.apiBase, String(filePath)),
+    };
+  } catch (error) {
+    const aborted = abortError(controller);
+    if (aborted) throw aborted;
+    if (error instanceof LlmError) throw error;
+    const message = String(error.message || error);
+    if (/fetch failed|ENOTFOUND|EAI_AGAIN|ECONNREFUSED|network/i.test(message)) {
+      throw new LlmError(
+        `无法连接 HiAgent 上传服务：${message}。请确认上传服务地址（up）是否已由运维暴露，或检查网络。`,
+        { code: "network" },
+      );
+    }
+    throw new LlmError(`截图上传失败：${message}`, { code: "upload" });
+  } finally {
+    dispose();
+  }
+}
+
 function mapUsage(json) {
   const input = Number(json.input_tokens);
   const output = Number(json.output_tokens);
@@ -207,7 +316,7 @@ function mapUsage(json) {
   };
 }
 
-async function chatStream({ config, conversationId, query, signal, onDelta, onReasoning, onUsage, onTask }) {
+async function chatStream({ config, conversationId, query, files, signal, onDelta, onReasoning, onUsage, onTask }) {
   const { apiKey, userId } = assertCredentials(config);
   const url = endpoint(config, "chat_query_v2");
   const { controller, dispose } = abortable(signal);
@@ -306,12 +415,15 @@ async function chatStream({ config, conversationId, query, signal, onDelta, onRe
         Accept: "text/event-stream",
         Apikey: apiKey,
       },
-      body: JSON.stringify({
-        UserID: userId,
-        AppConversationID: conversationId,
-        Query: String(query || ""),
-        ResponseMode: "streaming",
-      }),
+      body: JSON.stringify(
+        buildChatBody({
+          userId,
+          conversationId,
+          query,
+          responseMode: "streaming",
+          files,
+        }),
+      ),
       signal: controller.signal,
     });
     if (!res.ok) throw await readError(res);
@@ -351,19 +463,20 @@ async function chatStream({ config, conversationId, query, signal, onDelta, onRe
   }
 }
 
-async function chatBlocking({ config, conversationId, query, signal }) {
+async function chatBlocking({ config, conversationId, query, files, signal }) {
   const { apiKey, userId } = assertCredentials(config);
   const url = endpoint(config, "chat_query_v2");
   const { controller, dispose } = abortable(signal);
   const json = await postJson({
     url,
     apiKey,
-    body: {
-      UserID: userId,
-      AppConversationID: conversationId,
-      Query: String(query || ""),
-      ResponseMode: "blocking",
-    },
+    body: buildChatBody({
+      userId,
+      conversationId,
+      query,
+      responseMode: "blocking",
+      files,
+    }),
     controller,
     dispose,
   });
@@ -416,7 +529,12 @@ async function testConnection({ config, signal }) {
 
 module.exports = {
   normalizeApiBase,
+  hostOf,
+  resolveUpBase,
+  buildFileUrl,
   buildQuery,
+  buildChatBody,
+  uploadFile,
   createConversation,
   chatStream,
   chatBlocking,
